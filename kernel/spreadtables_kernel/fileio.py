@@ -1,0 +1,154 @@
+"""Import and export of CSV/TSV and XLSX (SPEC section 11)."""
+
+from __future__ import annotations
+
+import csv
+import io
+import os
+from pathlib import Path
+
+import pandas as pd
+
+from . import names as N
+from .analysis import format_series
+
+TEXT_EXT = {".csv", ".tsv", ".tab", ".txt"}
+EXCEL_EXT = {".xlsx", ".xlsm", ".xls", ".xlsb", ".ods"}
+
+
+class FileError(ValueError):
+    pass
+
+
+def _detect(path: str) -> tuple[str, str]:
+    """(encoding, delimiter) for a text table."""
+    with open(path, "rb") as f:
+        raw = f.read(65536)
+    for enc in ("utf-8-sig", "utf-8"):
+        try:
+            sample = raw.decode(enc)
+            encoding = "utf-8" if enc == "utf-8" else "utf-8-sig"
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        encoding = "latin-1"
+        sample = raw.decode(encoding)
+    if raw.startswith(b"\xef\xbb\xbf"):
+        encoding = "utf-8-sig"
+    ext = Path(path).suffix.lower()
+    if ext in (".tsv", ".tab"):
+        return encoding, "\t"
+    lines = sample.splitlines()[:50]
+    try:
+        dialect = csv.Sniffer().sniff("\n".join(lines), delimiters=",;\t|")
+        delim = dialect.delimiter
+    except csv.Error:
+        counts = {d: sum(line.count(d) for line in lines) for d in ",;\t|"}
+        delim = max(counts, key=counts.get) if any(counts.values()) else ","
+    return encoding, delim
+
+
+def inspect(path: str) -> dict:
+    path = os.path.expanduser(path)
+    if not os.path.isfile(path):
+        raise FileError(f"No such file: {path}")
+    ext = Path(path).suffix.lower()
+    info: dict = {"path": path, "name": Path(path).stem, "size": os.path.getsize(path)}
+    if ext in EXCEL_EXT:
+        xf = pd.ExcelFile(path, engine="calamine")
+        info.update(format="excel", sheets=list(xf.sheet_names))
+        sheet = xf.sheet_names[0]
+        df = pd.read_excel(xf, sheet_name=sheet, nrows=20)
+        info["sheet"] = sheet
+    else:
+        enc, delim = _detect(path)
+        info.update(format="text", encoding=enc, delimiter=delim)
+        df = pd.read_csv(path, sep=delim, encoding=enc, nrows=20)
+    raw_header = _raw_header(path, info) if info["format"] == "text" else list(df.columns)
+    clean, changes = N.dedupe(raw_header)
+    info["columns"] = clean
+    info["changes"] = changes
+    info["preview"] = [format_series(df[c]) for c in df.columns]
+    return info
+
+
+def _raw_header(path: str, info: dict) -> list[str]:
+    with open(path, encoding=info["encoding"], newline="") as f:
+        reader = csv.reader(f, delimiter=info["delimiter"])
+        try:
+            return next(reader)
+        except StopIteration:
+            return []
+
+
+def read(path: str, options: dict | None = None) -> tuple[pd.DataFrame, list[str], list[str]]:
+    """Returns (DataFrame, name changes, pandas code lines that produce it)."""
+    options = options or {}
+    path = os.path.expanduser(path)
+    ext = Path(path).suffix.lower()
+    if ext in EXCEL_EXT or options.get("format") == "excel":
+        sheet = options.get("sheet") or 0
+        df = pd.read_excel(path, sheet_name=sheet, engine="calamine")
+        code = [f"df = pd.read_excel({path!r}, sheet_name={sheet!r}, engine='calamine')"]
+        raw = list(df.columns)
+    else:
+        enc = options.get("encoding")
+        delim = options.get("delimiter")
+        if not enc or not delim:
+            e2, d2 = _detect(path)
+            enc, delim = enc or e2, delim or d2
+        try:
+            df = pd.read_csv(path, sep=delim, encoding=enc, engine="pyarrow")
+        except Exception:  # noqa: BLE001 - pyarrow is pickier; fall back to the C parser
+            df = pd.read_csv(path, sep=delim, encoding=enc)
+        code = [f"df = pd.read_csv({path!r}, sep={delim!r}, encoding={enc!r})"]
+        raw = _raw_header(path, {"encoding": enc, "delimiter": delim})
+        if len(raw) != len(df.columns):
+            raw = list(df.columns)
+    clean, changes = N.dedupe(raw)
+    if clean != [str(c) for c in df.columns]:
+        df.columns = clean
+        code.append(f"df.columns = {clean!r}")
+    df.index.name = "_row"
+    code.append("df.index.name = '_row'")
+    return df, changes, code
+
+
+def export(frames: list[tuple[str, pd.DataFrame]], path: str, fmt: str | None = None) -> None:
+    path = os.path.expanduser(path)
+    ext = Path(path).suffix.lower()
+    fmt = fmt or ("xlsx" if ext in EXCEL_EXT else "tsv" if ext in (".tsv", ".tab") else "csv")
+    if fmt == "xlsx":
+        with pd.ExcelWriter(path, engine="xlsxwriter") as xw:
+            used: set[str] = set()
+            for name, df in frames:
+                sheet = "".join(ch for ch in name if ch not in "[]:*?/\\")[:31] or "Sheet"
+                base, n = sheet, 2
+                while sheet.lower() in used:
+                    sheet = f"{base[:28]} {n}"
+                    n += 1
+                used.add(sheet.lower())
+                df.to_excel(xw, sheet_name=sheet, index=False)
+        return
+    if len(frames) != 1:
+        raise FileError("CSV and TSV files hold one table; choose XLSX to export several.")
+    frames[0][1].to_csv(path, index=False, sep="\t" if fmt == "tsv" else ",")
+
+
+def list_dir(path: str | None) -> dict:
+    path = os.path.expanduser(path or "~")
+    if os.path.isfile(path):
+        path = os.path.dirname(path)
+    entries = []
+    try:
+        for e in sorted(os.scandir(path), key=lambda e: (not e.is_dir(), e.name.lower())):
+            if e.name.startswith("."):
+                continue
+            entries.append({"name": e.name, "dir": e.is_dir(), "size": e.stat().st_size if e.is_file() else None})
+    except OSError as ex:
+        raise FileError(str(ex)) from None
+    return {"path": os.path.abspath(path), "parent": os.path.dirname(os.path.abspath(path)), "entries": entries}
+
+
+_ = io

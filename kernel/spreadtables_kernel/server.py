@@ -1,0 +1,364 @@
+"""Kernel process: message loop, transports and the hidden IPython shell.
+
+Frame = u32 header length | header JSON (utf-8) | u32 buffer count | (u32 length | bytes)*
+Over stdio every frame is prefixed by its u32 total length. Over WebSocket a frame is one
+binary message. All integers are little-endian.
+
+Requests:  {"type": "request", "id": n, "method": str, "params": {...}}
+Responses: {"type": "response", "id": n, "ok": bool, "result"|"error": ...} (+ buffers)
+Events:    {"type": "event", "event": str, "data": {...}}
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import queue
+import struct
+import sys
+import threading
+import time
+import traceback
+from typing import Any, Callable
+
+from . import analysis, fileio, formula, persist, plots, script
+from . import names as N
+from .board import Board, CommandError, TableCard
+from .edits import EditError
+from .formula import FormulaError
+from .recipes import RecipeError
+
+VERSION = "0.1.0"
+USER_ERRORS = (CommandError, FormulaError, RecipeError, EditError, fileio.FileError, N.NameError_,
+               FileNotFoundError, PermissionError, ValueError, KeyError)
+
+
+def encode(header: dict, buffers: list[bytes] | None = None) -> bytes:
+    h = json.dumps(header, default=_json_default, allow_nan=False).encode()
+    parts = [struct.pack("<I", len(h)), h, struct.pack("<I", len(buffers or []))]
+    for b in buffers or []:
+        parts += [struct.pack("<I", len(b)), b]
+    return b"".join(parts)
+
+
+def decode(frame: bytes) -> tuple[dict, list[bytes]]:
+    (hl,) = struct.unpack_from("<I", frame, 0)
+    header = json.loads(frame[4:4 + hl])
+    off = 4 + hl
+    (nb,) = struct.unpack_from("<I", frame, off)
+    off += 4
+    bufs = []
+    for _ in range(nb):
+        (bl,) = struct.unpack_from("<I", frame, off)
+        off += 4
+        bufs.append(frame[off:off + bl])
+        off += bl
+    return header, bufs
+
+
+def _json_default(o: Any):
+    from . import edits as E
+    v = E.jsonable(o)
+    if v is not o:
+        return v
+    if isinstance(o, set):
+        return sorted(o)
+    return str(o)
+
+
+def _sanitize(o: Any) -> Any:
+    """Replace NaN/inf (not valid JSON) with None, recursively."""
+    if isinstance(o, float):
+        return o if o == o and o not in (float("inf"), float("-inf")) else None
+    if isinstance(o, dict):
+        return {k: _sanitize(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_sanitize(v) for v in o]
+    return o
+
+
+class Kernel:
+    def __init__(self, send: Callable[[bytes], None]):
+        self.send_raw = send
+        self.board = Board(on_progress=self._progress)
+        self.shell = None
+        self.board.namespace_hook = self._sync_namespace
+        self.inbox: queue.Queue = queue.Queue()
+
+    # ---- IPython ---------------------------------------------------------------------
+    def _ensure_shell(self):
+        if self.shell is None:
+            from IPython.core.interactiveshell import InteractiveShell
+            self.shell = InteractiveShell.instance(colors="nocolor")
+            self.shell.run_cell("import numpy as np, pandas as pd", store_history=False)
+        return self.shell
+
+    def _sync_namespace(self, ns: dict) -> None:
+        if self.shell is not None:
+            self.shell.user_ns.update(ns)
+
+    # ---- events ------------------------------------------------------------------------
+    def emit(self, event: str, data: Any) -> None:
+        self.send_raw(encode({"type": "event", "event": event, "data": _sanitize(data)}))
+
+    def _progress(self, card: str, label: str) -> None:
+        self.emit("progress", {"card": card, "label": label})
+
+    # ---- loop ----------------------------------------------------------------------------
+    def run(self) -> None:
+        self.emit("ready", {"version": VERSION})
+        while True:
+            frame = self.inbox.get()
+            if frame is None:
+                return
+            changed = self.handle(frame)
+            while True:
+                try:
+                    frame = self.inbox.get_nowait()
+                except queue.Empty:
+                    break
+                if frame is None:
+                    return
+                changed |= self.handle(frame)
+            if self.board.dirty:
+                self.board.recompute()
+                changed = True
+            if changed:
+                self.emit("board", self.board.meta())
+
+    def handle(self, frame: bytes) -> bool:
+        try:
+            header, _bufs = decode(frame)
+        except Exception:  # noqa: BLE001
+            return False
+        rid = header.get("id")
+        method = header.get("method", "")
+        params = header.get("params") or {}
+        t0 = time.perf_counter()
+        try:
+            fn = getattr(self, "m_" + method, None)
+            if fn is None:
+                raise CommandError(f"Unknown method {method}.")
+            out = fn(**params)
+            result, buffers, changed = out if isinstance(out, tuple) else (out, [], False)
+            msg = {"type": "response", "id": rid, "ok": True, "result": _sanitize(result),
+                   "ms": round((time.perf_counter() - t0) * 1000, 1)}
+            self.send_raw(encode(msg, buffers))
+            return changed
+        except USER_ERRORS as e:
+            err = {"message": getattr(e, "message", None) or str(e), "kind": type(e).__name__}
+            if isinstance(e, FormulaError):
+                err.update(start=e.start, end=e.end)
+            if isinstance(e, KeyError) and not isinstance(e, CommandError):
+                err["message"] = f"Not found: {e}"
+                err["detail"] = traceback.format_exc()
+            self.send_raw(encode({"type": "response", "id": rid, "ok": False, "error": err}))
+            return True
+        except Exception as e:  # noqa: BLE001
+            self.send_raw(encode({"type": "response", "id": rid, "ok": False,
+                                  "error": {"message": f"{type(e).__name__}: {e}", "kind": "internal",
+                                            "detail": traceback.format_exc()}}))
+            return True
+
+    # ---- methods ---------------------------------------------------------------------------
+    def m_hello(self):
+        return {"version": VERSION, "keywords": sorted(N.KEYWORDS),
+                "functions": {k: {"category": v[4], "min": v[0], "max": v[1], "kw": list(v[3])}
+                              for k, v in formula.FUNCTIONS.items()},
+                "aggs": list(plots.AGGS), "marks": list(plots.MARKS), "cwd": os.getcwd(),
+                "home": os.path.expanduser("~")}
+
+    def m_get_board(self):
+        self.board.recompute()
+        return self.board.meta()
+
+    def m_command(self, name: str, params: dict | None = None):
+        result = self.board.command(name, params or {})
+        return result, [], True
+
+    def m_undo(self):
+        return {"label": self.board.undo()}, [], True
+
+    def m_redo(self):
+        return {"label": self.board.redo()}, [], True
+
+    def m_fetch_viewport(self, card: str, r0: int, r1: int, cols: list[str] | None = None):
+        meta, buf = analysis.viewport(self.board, card, r0, r1, cols)
+        return meta, [buf], False
+
+    def m_column_summary(self, card: str):
+        return analysis.column_summary(self.board, card)
+
+    def m_unique_values(self, card: str, col: str, limit: int = 500):
+        return analysis.unique_values(self.board, card, col, limit)
+
+    def m_plot_data(self, card: str):
+        return plots.plot_data(self.board, card)
+
+    def m_join_preview(self, left: str, right: str, on: list):
+        return analysis.join_preview(self.board, left, right, on)
+
+    def m_changes(self, card: str):
+        return self.board.changes(card)
+
+    def m_lex(self, text: str):
+        return [t.to_json() for t in formula.lex(text, keep_space=True)]
+
+    def m_check_formula(self, text: str, card: str | None = None, col: str | None = None):
+        """Parse, resolve and compile without changing anything."""
+        out: dict = {"tokens": [t.to_json() for t in formula.lex(text, keep_space=True)]}
+        try:
+            ast = formula.parse(text)
+            c = self.board.table(card) if card else None
+            scope = self.board.scope(c, upto_col=col) if c else self.board.scope(None)
+            ast = formula.resolve(ast, scope)
+            code, kind = formula.compile_(ast, self.board.namer(c), has_table=c is not None)
+            out.update(ok=True, code=code, kind=kind, canonical=formula.render(ast, self.board.namer(c)))
+        except FormulaError as e:
+            out.update(ok=False, error=e.to_json())
+        return out
+
+    def m_list_dir(self, path: str | None = None):
+        return fileio.list_dir(path)
+
+    def m_inspect_file(self, path: str):
+        return fileio.inspect(path)
+
+    def m_import_file(self, path: str, options: dict | None = None, name: str | None = None,
+                      x: float | None = None, y: float | None = None):
+        df, changes, code = fileio.read(path, options)
+        stem = name or os.path.splitext(os.path.basename(path))[0]
+        if options and options.get("sheet") and not name:
+            stem = f"{stem} {options['sheet']}"
+        b = self.board
+        b.begin("import_file")
+        try:
+            c = b.add_table(df, stem, origin={"type": "source", "file": os.path.abspath(os.path.expanduser(path)),
+                                              "options": options or {}, "read_code": code},
+                            changes=changes, x=x, y=y)
+        except Exception:
+            b.rollback()
+            raise
+        b.commit()
+        return {"card": c.id, "changes": changes}, [], True
+
+    def m_save_board(self, path: str | None = None):
+        path = path or self.board.path
+        if not path:
+            raise CommandError("Choose where to save the board.")
+        if not path.endswith(".spreadtables"):
+            path += ".spreadtables"
+        persist.save(self.board, path)
+        return {"path": path}, [], True
+
+    def m_open_board(self, path: str):
+        persist.load(path, self.board)
+        self.board.recompute()
+        return {"path": path}, [], True
+
+    def m_new_board(self):
+        self.board.__init__(on_progress=self._progress)
+        self.board.namespace_hook = self._sync_namespace
+        return {}, [], True
+
+    def m_export_table(self, card: str, path: str, format: str | None = None):
+        c = self.board.table(card)
+        fileio.export([(c.name, c.df)], path, format)
+        return {"path": path}
+
+    def m_export_tables(self, cards: list[str], path: str):
+        frames = []
+        for cid in cards:
+            c = self.board.table(cid)
+            frames.append((c.name, c.df))
+        fileio.export(frames, path, "xlsx")
+        return {"path": path}
+
+    def m_export_script(self, path: str | None = None):
+        text, files = script.export(self.board, path)
+        return {"text": text, "path": path, "data_files": sorted(files)}
+
+    def m_run_code(self, code: str):
+        shell = self._ensure_shell()
+        self._sync_namespace(self.board.namespace())
+        buf_out, buf_err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+            res = shell.run_cell(code, store_history=True)
+        value = None if res.result is None else repr(res.result)[:5000]
+        err = None
+        if res.error_in_exec is not None:
+            err = f"{type(res.error_in_exec).__name__}: {res.error_in_exec}"
+        return {"stdout": buf_out.getvalue()[-20000:], "stderr": buf_err.getvalue()[-20000:],
+                "value": value, "error": err}
+
+    def m_table_info(self, card: str):
+        c = self.board.table(card)
+        assert isinstance(c, TableCard)
+        return {"rows": len(c.df), "columns": c.cols.to_json()}
+
+
+# =============================================================================
+# Transports
+# =============================================================================
+
+def serve_stdio() -> None:
+    out = os.fdopen(os.dup(1), "wb", buffering=0)
+    os.dup2(2, 1)               # stray prints go to stderr, never into the protocol
+    sys.stdout = sys.stderr
+    lock = threading.Lock()
+
+    def send(frame: bytes) -> None:
+        with lock:
+            out.write(struct.pack("<I", len(frame)) + frame)
+
+    k = Kernel(send)
+    inp = sys.stdin.buffer
+
+    def reader():
+        while True:
+            head = inp.read(4)
+            if len(head) < 4:
+                k.inbox.put(None)
+                return
+            (n,) = struct.unpack("<I", head)
+            data = inp.read(n)
+            k.inbox.put(data)
+
+    threading.Thread(target=reader, daemon=True).start()
+    k.run()
+
+
+def serve_ws(host: str = "127.0.0.1", port: int = 8977) -> None:
+    from websockets.sync.server import serve
+
+    current: dict = {"conn": None}
+    lock = threading.Lock()
+
+    def send(frame: bytes) -> None:
+        conn = current["conn"]
+        if conn is not None:
+            with lock:
+                try:
+                    conn.send(frame)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    k = Kernel(send)
+
+    def handler(conn):
+        current["conn"] = conn
+        k.emit("ready", {"version": VERSION})
+        for msg in conn:
+            if isinstance(msg, str):
+                msg = msg.encode()
+            k.inbox.put(msg)
+
+    def run_server():
+        with serve(handler, host, port, max_size=2**28) as server:
+            print(f"SpreadTables kernel on ws://{host}:{port}", file=sys.stderr, flush=True)
+            server.serve_forever()
+
+    threading.Thread(target=run_server, daemon=True).start()
+    k.run()

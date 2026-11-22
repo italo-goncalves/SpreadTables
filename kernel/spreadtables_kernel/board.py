@@ -1,0 +1,1439 @@
+"""The board: cards, lineage DAG, recompute, commands and undo (SPEC sections 4 and 6)."""
+
+from __future__ import annotations
+
+import copy
+import json
+import time
+from typing import Any, Callable
+
+import numpy as np
+import pandas as pd
+
+from . import edits as E
+from . import formula as F
+from . import names as N
+from . import recipes as R
+from .edits import Columns
+
+
+class CommandError(Exception):
+    pass
+
+
+DEFAULT_TABLE_SIZE = (560, 380)
+DEFAULT_PLOT_SIZE = (520, 380)
+DEFAULT_CALC_SIZE = (360, 240)
+
+
+# =============================================================================
+# Cards
+# =============================================================================
+
+class Card:
+    kind = "card"
+
+    def __init__(self, cid: str, name: str, x: float = 0, y: float = 0, w: float = 0, h: float = 0):
+        self.id = cid
+        self.name = name
+        self.x, self.y, self.w, self.h = x, y, w, h
+        self.version = 0
+        self.error: str | None = None
+
+    # persistent state (no data frames except by reference under "_" keys)
+    def state(self) -> dict:
+        return {"kind": self.kind, "id": self.id, "name": self.name, "x": self.x, "y": self.y,
+                "w": self.w, "h": self.h}
+
+    def load(self, st: dict) -> None:
+        self.name = st["name"]
+        self.x, self.y, self.w, self.h = st["x"], st["y"], st["w"], st["h"]
+
+    def deps(self) -> set[str]:
+        return set()
+
+
+class TableCard(Card):
+    kind = "table"
+
+    def __init__(self, cid: str, name: str, **kw):
+        super().__init__(cid, name, **kw)
+        self.origin: dict = {"type": "source"}
+        self.base: pd.DataFrame | None = None       # source data, index named _row
+        self.base_cols: Columns = Columns([])
+        self.edits: list[dict] = []
+        self.next_row = 0
+        self.next_col = 0
+        self.next_edit = 0
+        self.formulas: list[dict] = []                # {"col","name","ast","text","error"}
+        self.view: dict = {"sort": [], "filters": {}, "formats": [], "widths": {}}
+        self.frozen = False
+        self.colids: dict[str, str] = {}             # derived: output name -> id
+        self.renames: dict[str, str] = {}            # derived: col id -> new name
+        self.import_changes: list[str] = []
+        # caches
+        self.edited: pd.DataFrame | None = None       # base + edits (source) / recipe result (derived)
+        self.edited_cols: Columns = Columns([])
+        self.edited_log: list[int] = []               # edit ids applied in `edited`
+        self.df: pd.DataFrame | None = None           # final, with formula columns
+        self.cols: Columns = Columns([])
+        self.recipe_code: list[str] = []
+        self.helpers_used: set[str] = set()
+        self._pos_cache: tuple | None = None
+        self.fmt_cache: dict = {}
+        self.summary_cache: tuple | None = None
+
+    @property
+    def derived(self) -> bool:
+        return self.origin["type"] == "derived"
+
+    def new_col_id(self) -> str:
+        self.next_col += 1
+        return f"k{self.next_col}"
+
+    def state(self) -> dict:
+        st = super().state()
+        st.update(origin=copy.deepcopy(self.origin), base_cols=self.base_cols.to_json(),
+                  edits=[E.public(e) for e in self.edits], next_row=self.next_row, next_col=self.next_col,
+                  next_edit=self.next_edit,
+                  formulas=[{k: v for k, v in f.items() if k != "error"} for f in self.formulas],
+                  view=copy.deepcopy(self.view), frozen=self.frozen, colids=dict(self.colids),
+                  renames=dict(self.renames), import_changes=list(self.import_changes))
+        st["_base"] = self.base
+        st["_edits"] = list(self.edits)   # keep in-memory "_prev" data for undo
+        return st
+
+    def load(self, st: dict) -> None:
+        super().load(st)
+        self.origin = copy.deepcopy(st["origin"])
+        self.base_cols = Columns([tuple(p) for p in st["base_cols"]])
+        self.edits = list(st.get("_edits") or [dict(e) for e in st["edits"]])
+        self.next_row, self.next_col = st["next_row"], st["next_col"]
+        self.next_edit = st.get("next_edit", len(self.edits))
+        self.formulas = [dict(f) for f in st["formulas"]]
+        self.view = copy.deepcopy(st["view"])
+        self.frozen = st["frozen"]
+        self.colids = dict(st["colids"])
+        self.renames = dict(st.get("renames", {}))
+        self.import_changes = list(st.get("import_changes", []))
+        if "_base" in st:
+            self.base = st["_base"]
+
+    def deps(self) -> set[str]:
+        d = set(self.origin.get("recipe", {}).get("inputs", [])) if self.derived else set()
+        for f in self.formulas:
+            if f.get("ast"):
+                d |= F.references(f["ast"])[1]
+        for r in self.view.get("formats", []):
+            if r.get("ast"):
+                d |= F.references(r["ast"])[1]
+        d.discard(self.id)
+        return d
+
+    def kind_of(self, cid: str) -> str:
+        return E.kind_of(self.df[self.cols.name(cid)])
+
+    def is_formula(self, cid: str) -> bool:
+        return any(f["col"] == cid for f in self.formulas)
+
+
+class PlotCard(Card):
+    kind = "plot"
+
+    def __init__(self, cid: str, name: str, **kw):
+        super().__init__(cid, name, **kw)
+        self.input: str | None = None
+        self.spec: dict = {"mark": "point", "x": None, "y": [], "color": None, "size": None, "agg": "none",
+                           "bins": 20}
+
+    def state(self) -> dict:
+        st = super().state()
+        st.update(input=self.input, spec=copy.deepcopy(self.spec))
+        return st
+
+    def load(self, st: dict) -> None:
+        super().load(st)
+        self.input = st["input"]
+        self.spec = copy.deepcopy(st["spec"])
+
+    def deps(self) -> set[str]:
+        return {self.input} if self.input else set()
+
+
+class CalcCard(Card):
+    kind = "calc"
+
+    def __init__(self, cid: str, name: str, **kw):
+        super().__init__(cid, name, **kw)
+        self.values: list[dict] = []    # {"id","name","ast","text"} + runtime "value","error"
+        self.next_value = 0
+
+    def state(self) -> dict:
+        st = super().state()
+        st.update(values=[{k: v for k, v in val.items() if k not in ("value", "error") and not k.startswith("_")}
+                          for val in self.values], next_value=self.next_value)
+        return st
+
+    def load(self, st: dict) -> None:
+        super().load(st)
+        old = {v["id"]: v for v in self.values}
+        self.values = []
+        for v in st["values"]:
+            nv = dict(v)
+            if v["id"] in old:
+                for k in ("value", "error", "_raw"):
+                    if k in old[v["id"]]:
+                        nv[k] = old[v["id"]][k]
+            self.values.append(nv)
+        self.next_value = st["next_value"]
+
+    def deps(self) -> set[str]:
+        d: set[str] = set()
+        for v in self.values:
+            if v.get("ast"):
+                d |= F.references(v["ast"])[1]
+        d.discard(self.id)
+        return d
+
+    def value(self, vid: str) -> dict:
+        for v in self.values:
+            if v["id"] == vid:
+                return v
+        raise CommandError("That value no longer exists.")
+
+
+CARD_TYPES = {"table": TableCard, "plot": PlotCard, "calc": CalcCard}
+
+
+# =============================================================================
+# Board
+# =============================================================================
+
+class Board:
+    def __init__(self, on_progress: Callable[[str, str], None] | None = None):
+        self.cards: dict[str, Card] = {}
+        self.next_card = 0
+        self.dirty: set[str] = set()
+        self.undo_stack: list[tuple[str, dict, dict]] = []
+        self.redo_stack: list[tuple[str, dict, dict]] = []
+        self._tx: dict | None = None
+        self._tx_after_extra: set[str] = set()
+        self.on_progress = on_progress or (lambda card, label: None)
+        self.path: str | None = None
+        self.modified = False
+        self.namespace_hook: Callable[[dict], None] | None = None
+
+    # ---- lookup --------------------------------------------------------------------
+
+    def card(self, cid: str) -> Card:
+        if cid not in self.cards:
+            raise CommandError("That card no longer exists.")
+        return self.cards[cid]
+
+    def table(self, cid: str) -> TableCard:
+        c = self.card(cid)
+        if not isinstance(c, TableCard):
+            raise CommandError(f"“{c.name}” is not a table.")
+        self.ensure_fresh(cid)
+        if c.df is None:
+            raise CommandError(f"“{c.name}” has no data: {c.error or 'not computed yet'}.")
+        return c
+
+    def board_names(self, exclude: tuple[str, str | None] | None = None) -> list[str]:
+        out = []
+        for c in self.cards.values():
+            if exclude and exclude == (c.id, None):
+                continue
+            out.append(c.name)
+            if isinstance(c, CalcCard):
+                out += [v["name"] for v in c.values if not (exclude and exclude == (c.id, v["id"]))]
+        return out
+
+    def new_id(self) -> str:
+        self.next_card += 1
+        return f"c{self.next_card}"
+
+    def lookup_board(self, name: str):
+        key = N.fold(name)
+        for c in self.cards.values():
+            if isinstance(c, TableCard) and N.fold(c.name) == key:
+                return ("table", c.id)
+            if isinstance(c, CalcCard):
+                for v in c.values:
+                    if N.fold(v["name"]) == key:
+                        return ("value", c.id, v["id"])
+        return None
+
+    def table_col_names(self, cid: str) -> dict[str, str]:
+        c = self.cards.get(cid)
+        if not isinstance(c, TableCard):
+            return {}
+        return {n: i for i, n in c.cols.pairs}
+
+    def pynames(self) -> dict:
+        """card id -> python identifier; (card id, value id) -> identifier."""
+        taken: set[str] = set()
+        out: dict = {}
+        for c in self.cards.values():
+            if isinstance(c, TableCard):
+                out[c.id] = N.python_identifier(c.name, taken)
+        for c in self.cards.values():
+            if isinstance(c, CalcCard):
+                for v in c.values:
+                    out[(c.id, v["id"])] = N.python_identifier(v["name"], taken)
+        return out
+
+    def namer(self, card: TableCard | None, pyn: dict | None = None) -> F.Namer:
+        pyn = pyn if pyn is not None else self.pynames()
+
+        def tcol(cid, colid):
+            c = self.cards.get(cid)
+            return c.cols.name(colid) if isinstance(c, TableCard) else colid
+
+        def value(cid, vid):
+            c = self.cards.get(cid)
+            return c.value(vid)["name"] if isinstance(c, CalcCard) else vid
+
+        return F.Namer(
+            col=(lambda colid: card.cols.name(colid)) if card else (lambda colid: colid),
+            card=lambda cid: self.cards[cid].name if cid in self.cards else cid,
+            tcol=tcol, value=value,
+            pyname=lambda cid: pyn.get(cid, cid),
+            pyvalue=lambda cid, vid: pyn.get((cid, vid), vid))
+
+    def scope(self, card: TableCard | None, upto_col: str | None = None) -> F.Scope:
+        if card is None:
+            cols = None
+        else:
+            cols = {}
+            for i, n in card.cols.pairs:
+                if i == upto_col:
+                    break
+                cols[n] = i
+            if upto_col is None:
+                cols = {n: i for i, n in card.cols.pairs}
+        return F.Scope(cols=cols, board=self.lookup_board, table_cols=self.table_col_names)
+
+    # ---- DAG -------------------------------------------------------------------------
+
+    def edges(self) -> list[dict]:
+        out = []
+        for c in self.cards.values():
+            if isinstance(c, TableCard) and c.derived:
+                op = c.origin["recipe"]["op"]
+                for i in c.origin["recipe"]["inputs"]:
+                    out.append({"from": i, "to": c.id, "label": op.replace("_", " "), "kind": "recipe"})
+            elif isinstance(c, PlotCard) and c.input:
+                out.append({"from": c.input, "to": c.id, "label": c.spec.get("mark", "plot"), "kind": "plot"})
+            ex = set()
+            if isinstance(c, TableCard) and c.derived:
+                ex = set(c.origin["recipe"]["inputs"])
+            if not isinstance(c, PlotCard):
+                for d in c.deps() - ex:
+                    out.append({"from": d, "to": c.id, "label": "formula", "kind": "formula"})
+        return out
+
+    def topo(self) -> list[str]:
+        order: list[str] = []
+        state: dict[str, int] = {}
+
+        def visit(cid: str, stack: list[str]):
+            if state.get(cid) == 2:
+                return
+            if state.get(cid) == 1:
+                names = " → ".join(self.cards[c].name for c in stack[stack.index(cid):] + [cid] if c in self.cards)
+                raise CommandError(f"That would create a loop: {names}.")
+            state[cid] = 1
+            for d in sorted(self.cards[cid].deps()):
+                if d in self.cards:
+                    visit(d, stack + [cid])
+            state[cid] = 2
+            order.append(cid)
+
+        for cid in self.cards:
+            visit(cid, [])
+        return order
+
+    def dependents(self, cid: str) -> set[str]:
+        out: set[str] = set()
+        frontier = {cid}
+        while frontier:
+            nxt = set()
+            for c in self.cards.values():
+                if c.id not in out and c.deps() & frontier:
+                    nxt.add(c.id)
+            out |= nxt
+            frontier = nxt
+        return out
+
+    def mark_dirty(self, cid: str) -> None:
+        self.dirty.add(cid)
+        self.dirty |= self.dependents(cid)
+
+    # ---- recompute --------------------------------------------------------------------
+
+    def ensure_fresh(self, cid: str) -> None:
+        if cid in self.dirty:
+            self.recompute(only_upto=cid)
+
+    # ---- node graph: finer than cards, so a table can use a calc value computed from it ----
+
+    def nodes_of(self, c: Card) -> list[tuple]:
+        if isinstance(c, TableCard):
+            return [("b", c.id)] + [("f", c.id, f["col"]) for f in c.formulas] + [("card", c.id)]
+        if isinstance(c, CalcCard):
+            return [("v", c.id, v["id"]) for v in c.values] + [("card", c.id)]
+        return [("card", c.id)]
+
+    def _col_node(self, cid: str, colid: str) -> tuple:
+        c = self.cards.get(cid)
+        if isinstance(c, TableCard) and c.is_formula(colid):
+            return ("f", cid, colid)
+        return ("b", cid)
+
+    def _ast_deps(self, ast: dict | None, own_card: str | None) -> set[tuple]:
+        out: set[tuple] = set()
+        if not ast:
+            return out
+        own, tcols, vals = F.reference_details(ast)
+        if own_card is not None:
+            out |= {self._col_node(own_card, x) for x in own}
+        out |= {self._col_node(cid, x) for cid, x in tcols}
+        out |= {("v", cid, vid) for cid, vid in vals}
+        return out
+
+    def node_deps(self, n: tuple) -> set[tuple]:
+        kind, cid = n[0], n[1]
+        c = self.cards.get(cid)
+        if c is None:
+            return set()
+        if kind == "b":
+            if isinstance(c, TableCard) and c.derived:
+                return {("card", i) for i in c.origin["recipe"]["inputs"]}
+            return set()
+        if kind == "f":
+            f = next((f for f in c.formulas if f["col"] == n[2]), None)
+            d = {("b", cid)} | (self._ast_deps(f.get("ast"), cid) if f else set())
+            d.discard(n)
+            return d
+        if kind == "v":
+            v = next((v for v in c.values if v["id"] == n[2]), None)
+            return self._ast_deps(v.get("ast"), None) if v else set()
+        d = {x for x in self.nodes_of(c) if x[0] != "card"}
+        if isinstance(c, PlotCard) and c.input:
+            d.add(("card", c.input))
+        if isinstance(c, TableCard):
+            for r in c.view.get("formats", []):
+                d |= {x for x in self._ast_deps(r.get("ast"), None) if x[1] != cid}
+        return d
+
+    def _node_name(self, n: tuple) -> str:
+        c = self.cards.get(n[1])
+        if c is None:
+            return "?"
+        if n[0] == "f":
+            f = next((f for f in c.formulas if f["col"] == n[2]), None)
+            return f"{c.name}[{f['name']}]" if f else c.name
+        if n[0] == "v":
+            v = next((v for v in c.values if v["id"] == n[2]), None)
+            return v["name"] if v else c.name
+        return c.name
+
+    def node_order(self, cards: list[str] | None = None) -> list[tuple]:
+        """Topological order of the nodes of `cards` (default: all). Raises CommandError on a loop."""
+        cards = list(self.cards) if cards is None else cards
+        wanted: set[tuple] = set()
+        for cid in cards:
+            wanted.update(self.nodes_of(self.cards[cid]))
+        order: list[tuple] = []
+        state: dict[tuple, int] = {}
+
+        def visit(n: tuple, stack: list[tuple]):
+            st = state.get(n)
+            if st == 2:
+                return
+            if st == 1:
+                names: list[str] = []
+                for x in stack[stack.index(n):] + [n]:
+                    nm = self._node_name(x)
+                    if not names or names[-1] != nm:
+                        names.append(nm)
+                raise CommandError("That would create a loop: " + " → ".join(names) + ".")
+            state[n] = 1
+            for d in sorted(self.node_deps(n), key=str):
+                if d in wanted:
+                    visit(d, stack + [n])
+            state[n] = 2
+            order.append(n)
+
+        for n in sorted(wanted, key=lambda x: (int(x[1][1:]), str(x))):
+            visit(n, [])
+        return order
+
+    def recompute(self, only_upto: str | None = None) -> list[str]:
+        if not self.dirty:
+            return []
+        dirty = [c for c in self.cards if c in self.dirty]
+        try:
+            order = self.node_order(dirty)
+        except CommandError:
+            order = [n for c in dirty for n in self.nodes_of(self.cards[c])]
+        if only_upto is not None:
+            need: set[tuple] = set()
+            stack = [("card", only_upto)]
+            while stack:
+                n = stack.pop()
+                if n in need or n[1] not in self.dirty:
+                    continue
+                need.add(n)
+                stack.extend(self.node_deps(n))
+            order = [n for n in order if n in need]
+        done = []
+        for n in order:
+            self._compute_node(n)
+            if n[0] == "card":
+                done.append(n[1])
+        if done and self.namespace_hook:
+            self.namespace_hook(self.namespace())
+        return done
+
+    def namespace(self) -> dict:
+        pyn = self.pynames()
+        ns = {}
+        for c in self.cards.values():
+            if isinstance(c, TableCard) and c.df is not None:
+                ns[pyn[c.id]] = c.df
+            elif isinstance(c, CalcCard):
+                for v in c.values:
+                    if v.get("error") is None and "_raw" in v:
+                        ns[pyn[(c.id, v["id"])]] = v["_raw"]
+        return ns
+
+    def _compute_node(self, n: tuple) -> None:
+        kind, cid = n[0], n[1]
+        c = self.cards.get(cid)
+        if c is None:
+            return
+        if kind == "card":
+            c.version += 1
+            if isinstance(c, TableCard):
+                c._pos_cache = None
+                c.fmt_cache = {}
+                c.summary_cache = None
+            self.dirty.discard(cid)
+            return
+        try:
+            if kind == "b":
+                c.error = None
+                self._compute_base(c)
+            elif kind == "f":
+                if c.df is not None:
+                    self._compute_formula(c, n[2])
+            elif kind == "v":
+                self._compute_value(c, n[2])
+        except (CommandError, R.RecipeError, E.EditError, F.FormulaError) as e:
+            if kind == "b":
+                c.error, c.df = getattr(e, "message", None) or str(e), None
+        except Exception as e:  # noqa: BLE001 - surface pandas errors on the card
+            if kind == "b":
+                c.error, c.df = f"{type(e).__name__}: {e}", None
+
+    def _compute_base(self, c: Card) -> None:
+        if not isinstance(c, TableCard):
+            return
+        if c.derived:
+            if not (c.frozen and c.edited is not None):
+                recipe = c.origin["recipe"]
+                inputs = []
+                for i in recipe["inputs"]:
+                    src = self.cards.get(i)
+                    if not isinstance(src, TableCard):
+                        raise CommandError("A source table of this card was deleted.")
+                    if src.df is None:
+                        raise CommandError(f"Source “{src.name}” has an error.")
+                    inputs.append(src.df)
+                big = max((len(d) for d in inputs), default=0)
+                if big > 300_000:
+                    self.on_progress(c.id, f"Computing {recipe['op'].replace('_', ' ')}…")
+
+                def colname(card_id, col_id):
+                    return self.cards[card_id].cols.name(col_id)
+                out, code, used = R.run(recipe, inputs, colname)
+                out = out.reset_index(drop=True)
+                out.index.name = E.ROW
+                pairs = []
+                for name in out.columns:
+                    if name not in c.colids:
+                        c.colids[name] = c.new_col_id()
+                    pairs.append((c.colids[name], name))
+                if c.renames:
+                    mapping = {n: c.renames[i] for i, n in pairs if i in c.renames and c.renames[i] != n}
+                    if mapping:
+                        out = out.rename(columns=mapping)
+                        code = code + [f"out = out.rename(columns={mapping!r})"]
+                        pairs = [(i, mapping.get(n, n)) for i, n in pairs]
+                c.edited = out
+                c.edited_cols = Columns(pairs)
+                c.recipe_code = code
+                c.helpers_used = used
+        else:
+            self._bring_edits_up_to_date(c)
+        df = c.edited.copy(deep=False)
+        cols = c.edited_cols.copy()
+        for f in c.formulas:
+            f["error"] = None
+            cols.pairs.append((f["col"], f["name"]))
+            df[f["name"]] = pd.Series(pd.NA, index=df.index, dtype="object")
+        c.df, c.cols = df, cols
+
+    def _compute_formula(self, c: TableCard, col: str) -> None:
+        f = next((f for f in c.formulas if f["col"] == col), None)
+        if f is None:
+            return
+        df = c.df
+        pyn = self.pynames()
+        try:
+            ast = f["ast"]
+            own, _t, _v = F.reference_details(ast)
+            if own - set(c.cols.ids()):
+                raise F.FormulaError("A column this formula uses was deleted.")
+            namer = self.namer(c, pyn)
+            code, kind = F.compile_(ast, namer)
+            val = F.evaluate(code, {**self.namespace(), "df": df})
+            if not hasattr(val, "index"):
+                val = pd.Series([val] * len(df), index=df.index)
+            elif len(val) != len(df) or not val.index.equals(df.index):
+                raise F.FormulaError("The result does not line up with this table's rows.")
+            df[f["name"]] = val
+            f["text"] = F.render(ast, namer)
+            f["error"] = None
+        except F.FormulaError as e:
+            f["error"] = e.message
+        except Exception as e:  # noqa: BLE001
+            f["error"] = f"{type(e).__name__}: {e}"
+
+    def _compute_value(self, c: Card, vid: str) -> None:
+        if not isinstance(c, CalcCard):
+            return
+        v = next((v for v in c.values if v["id"] == vid), None)
+        if v is None:
+            return
+        pyn = self.pynames()
+        v.pop("_raw", None)
+        try:
+            if not v.get("ast"):
+                raise F.FormulaError("Empty formula.")
+            namer = self.namer(None, pyn)
+            code, kind = F.compile_(v["ast"], namer, has_table=False)
+            if kind != "c":
+                raise F.FormulaError("A calc value must be a single value: use an aggregate such as SUM.")
+            val = F.evaluate(code, self.namespace())
+            v["_raw"] = val
+            v["value"] = E.jsonable(val)
+            v["error"] = None
+            v["text"] = F.render(v["ast"], namer)
+        except F.FormulaError as e:
+            v["error"], v["value"] = e.message, None
+        except Exception as e:  # noqa: BLE001
+            v["error"], v["value"] = f"{type(e).__name__}: {e}", None
+
+    def _bring_edits_up_to_date(self, c: TableCard) -> None:
+        want = [e["n"] for e in c.edits]
+        have = c.edited_log
+        if c.edited is not None and have == want:
+            return
+        p = 0
+        while p < len(have) and p < len(want) and have[p] == want[p]:
+            p += 1
+        if c.edited is not None and p == len(have):
+            # only new entries: apply forward
+            df, cols = c.edited, c.edited_cols
+            for e in c.edits[p:]:
+                df = E.apply(df, cols, e)
+            c.edited, c.edited_cols, c.edited_log = df, cols, want
+            return
+        if c.edited is not None and p == len(want) and getattr(c, "_undo_tail", None):
+            tail = c._undo_tail
+            if [e["n"] for e in tail] == have[p:] and all(E.invert(e) for e in tail):
+                df, cols = c.edited, c.edited_cols
+                for e in reversed(tail):
+                    df = E.apply(df, cols, E.invert(e))
+                c.edited, c.edited_cols, c.edited_log = df, cols, want
+                c._undo_tail = None
+                return
+        # full replay
+        if c.base is None:
+            raise CommandError("This table has no data.")
+        if len(c.base) > 300_000:
+            self.on_progress(c.id, "Replaying edits…")
+        df = c.base.copy(deep=False)
+        cols = c.base_cols.copy()
+        for e in c.edits:
+            df = E.apply(df, cols, e)
+        c.edited, c.edited_cols, c.edited_log = df, cols, want
+
+    # ---- undo ---------------------------------------------------------------------------
+
+    def begin(self, label: str) -> None:
+        self._tx = {"label": label, "before": {}}
+
+    def touch(self, cid: str) -> None:
+        """Record a card's state before it is changed (or created: state None)."""
+        if self._tx is not None and cid not in self._tx["before"]:
+            c = self.cards.get(cid)
+            self._tx["before"][cid] = c.state() if c else None
+
+    def commit(self) -> None:
+        tx, self._tx = self._tx, None
+        if not tx or not tx["before"]:
+            return
+        after = {cid: (self.cards[cid].state() if cid in self.cards else None) for cid in tx["before"]}
+        self.undo_stack.append((tx["label"], tx["before"], after))
+        del self.undo_stack[:-200]
+        self.redo_stack.clear()
+        self.modified = True
+
+    def rollback(self) -> None:
+        tx, self._tx = self._tx, None
+        if tx:
+            self._restore(tx["before"])
+
+    def _restore(self, states: dict) -> None:
+        for cid, st in states.items():
+            if st is None:
+                self.cards.pop(cid, None)
+                self.dirty.discard(cid)
+                for d in self.dependents(cid):
+                    self.dirty.add(d)
+                continue
+            c = self.cards.get(cid)
+            if c is None or c.kind != st["kind"]:
+                c = CARD_TYPES[st["kind"]](cid, st["name"])
+                self.cards[cid] = c
+            if isinstance(c, TableCard):
+                cur = {e["n"] for e in st.get("_edits") or st["edits"]}
+                c._undo_tail = [e for e in c.edits if e["n"] not in cur]
+            c.load(st)
+            self.mark_dirty(cid)
+        # keep card order stable by id number
+        self.cards = dict(sorted(self.cards.items(), key=lambda kv: int(kv[0][1:])))
+
+    def undo(self) -> str | None:
+        if not self.undo_stack:
+            return None
+        label, before, after = self.undo_stack.pop()
+        self._restore(before)
+        self.redo_stack.append((label, before, after))
+        self.modified = True
+        return label
+
+    def redo(self) -> str | None:
+        if not self.redo_stack:
+            return None
+        label, before, after = self.redo_stack.pop()
+        self._restore(after)
+        self.undo_stack.append((label, before, after))
+        self.modified = True
+        return label
+
+    # ---- commands -------------------------------------------------------------------------
+
+    NO_UNDO = {"move_card", "resize_card", "set_column_width", "undo", "redo", "count_duplicates"}
+
+    def command(self, name: str, params: dict) -> Any:
+        fn = getattr(self, "cmd_" + name, None)
+        if fn is None:
+            raise CommandError(f"Unknown command {name}.")
+        if name in self.NO_UNDO:
+            return fn(**params)
+        self.begin(name)
+        try:
+            result = fn(**params)
+        except Exception:
+            self.rollback()
+            raise
+        self.commit()
+        return result
+
+    # -- board
+
+    def _place(self, near: str | None, w: float, h: float) -> tuple[float, float]:
+        if near and near in self.cards:
+            src = self.cards[near]
+            x, y = src.x + src.w + 120, src.y
+        else:
+            x = 40.0
+            y = max((c.y + c.h for c in self.cards.values()), default=0) + 60 if self.cards else 40.0
+        # avoid overlapping exactly
+        for _ in range(40):
+            if not any(abs(c.x - x) < 40 and abs(c.y - y) < 40 for c in self.cards.values()):
+                break
+            y += 60
+        return x, y
+
+    def add_table(self, df: pd.DataFrame, name: str, *, origin: dict, changes: list[str] | None = None,
+                  x: float | None = None, y: float | None = None, near: str | None = None) -> TableCard:
+        cid = self.new_id()
+        name = N.unique(N.validate(name, what="card name") if name else "table", self.board_names())
+        w, h = DEFAULT_TABLE_SIZE
+        if x is None or y is None:
+            x, y = self._place(near, w, h)
+        c = TableCard(cid, name, x=x, y=y, w=w, h=h)
+        c.origin = origin
+        c.import_changes = changes or []
+        if origin["type"] == "source":
+            df = df.copy()
+            df.index = pd.RangeIndex(len(df), name=E.ROW)
+            c.base = df
+            c.next_row = len(df)
+            pairs = [(c.new_col_id(), n) for n in df.columns]
+            c.base_cols = Columns(pairs)
+        self.touch(cid)
+        self.cards[cid] = c
+        self.mark_dirty(cid)
+        return c
+
+    def cmd_new_table(self, name: str = "", rows: int = 10, cols: int = 3, x=None, y=None) -> dict:
+        df = pd.DataFrame({chr(65 + i) if i < 26 else f"col{i + 1}": pd.Series([pd.NA] * rows, dtype="str")
+                           for i in range(cols)})
+        c = self.add_table(df, name or "table", origin={"type": "source", "file": None}, x=x, y=y)
+        return {"card": c.id}
+
+    def cmd_add_dataframe(self, df: pd.DataFrame, name: str, origin: dict, changes=None, x=None, y=None) -> dict:
+        c = self.add_table(df, name, origin=origin, changes=changes, x=x, y=y)
+        return {"card": c.id}
+
+    def cmd_duplicate_card(self, card: str) -> dict:
+        src = self.card(card)
+        st = copy.copy(src.state())
+        nid = self.new_id()
+        st["id"] = nid
+        st["name"] = N.unique(src.name + " copy", self.board_names())
+        st["x"], st["y"] = src.x + 40, src.y + src.h + 40
+        nc = CARD_TYPES[src.kind](nid, st["name"])
+        if isinstance(nc, CalcCard):
+            st["values"] = [dict(v, name=N.unique(v["name"] + "_copy", self.board_names())) for v in st["values"]]
+        nc.load(st)
+        if isinstance(nc, TableCard):
+            nc.edits = [dict(e) for e in nc.edits]
+        self.touch(nid)
+        self.cards[nid] = nc
+        self.mark_dirty(nid)
+        return {"card": nid}
+
+    def cmd_delete_card(self, card: str) -> dict:
+        c = self.card(card)
+        deps = [self.cards[d].name for d in self.dependents(card) if self.cards[d].kind != "plot"
+                and card in self.cards[d].deps()]
+        if deps:
+            raise CommandError(f"“{c.name}” is used by {', '.join(deps)}. Delete or detach those first.")
+        for d in list(self.dependents(card)):
+            if isinstance(self.cards[d], PlotCard) and self.cards[d].input == card:
+                self.touch(d)
+                del self.cards[d]
+        self.touch(card)
+        del self.cards[card]
+        self.dirty.discard(card)
+        return {}
+
+    def cmd_rename_card(self, card: str, name: str) -> dict:
+        c = self.card(card)
+        name = N.validate(name, self.board_names(exclude=(card, None)), what="name")
+        self.touch(card)
+        c.name = name
+        # formulas show names, so dependents re-render
+        for d in self.dependents(card):
+            self.dirty.add(d)
+        return {}
+
+    def cmd_move_card(self, card: str, x: float, y: float) -> dict:
+        c = self.card(card)
+        c.x, c.y = float(x), float(y)
+        self.modified = True
+        return {}
+
+    def cmd_resize_card(self, card: str, w: float, h: float) -> dict:
+        c = self.card(card)
+        c.w, c.h = max(200.0, float(w)), max(120.0, float(h))
+        self.modified = True
+        return {}
+
+    def cmd_set_column_width(self, card: str, col: str, width: float) -> dict:
+        c = self.card(card)
+        if isinstance(c, TableCard):
+            c.view.setdefault("widths", {})[col] = int(width)
+            self.modified = True
+        return {}
+
+    def cmd_detach(self, card: str) -> dict:
+        c = self.table(card)
+        if not c.derived:
+            raise CommandError("This table is not derived from another one.")
+        self.touch(card)
+        base = c.edited.copy()
+        base.index = pd.RangeIndex(len(base), name=E.ROW)
+        c.base = base
+        c.base_cols = c.edited_cols.copy()
+        c.origin = {"type": "source", "file": None, "detached_from": c.origin}
+        c.edits, c.edited, c.edited_log = [], None, []
+        c.next_row = len(base)
+        c.frozen = False
+        self.mark_dirty(card)
+        return {}
+
+    def cmd_freeze(self, card: str) -> dict:
+        c = self.table(card)
+        if not c.derived:
+            raise CommandError("Only derived tables can be frozen.")
+        self.touch(card)
+        c.frozen = True
+        return {}
+
+    def cmd_unfreeze(self, card: str) -> dict:
+        c = self.card(card)
+        self.touch(card)
+        c.frozen = False
+        self.mark_dirty(card)
+        return {}
+
+    # -- cells and structure
+
+    def _source(self, card: str) -> TableCard:
+        c = self.table(card)
+        if c.derived:
+            raise CommandError(f"“{c.name}” is derived from other tables and is read-only. "
+                               "Detach it to edit its cells.")
+        return c
+
+    def _add_edit(self, c: TableCard, e: dict) -> None:
+        self.touch(c.id)
+        c.next_edit += 1
+        e["n"] = c.next_edit
+        e["t"] = time.time()
+        # apply now so errors surface before the command is committed
+        self._bring_edits_up_to_date(c)
+        cols = c.edited_cols
+        c.edited = E.apply(c.edited, cols, e)
+        c.edits.append(e)
+        c.edited_log = [x["n"] for x in c.edits]
+        self.mark_dirty(c.id)
+
+    def _check_plain_cols(self, c: TableCard, cols: list[str]) -> None:
+        for cid in cols:
+            if c.is_formula(cid):
+                raise CommandError(f"“{c.cols.name(cid)}” is a formula column; edit its formula instead.")
+
+    def cmd_edit_cell(self, card: str, row: int, col: str, text: Any) -> dict:
+        c = self._source(card)
+        self._check_plain_cols(c, [col])
+        name = c.edited_cols.name(col)
+        kind = E.kind_of(c.edited[name])
+        value = E.parse_value(text, kind)
+        prev = E.jsonable(c.edited.at[row, name])
+        if value == prev:
+            return {"changed": False}
+        self._add_edit(c, {"op": "at", "row": int(row), "col": col, "value": value, "prev": prev})
+        return {"changed": True}
+
+    def _rows_spec(self, c: TableCard, labels: list[int]) -> dict:
+        idx = c.edited.index
+        pos = idx.get_indexer(labels)
+        if (pos < 0).any():
+            raise CommandError("Some of those rows no longer exist.")
+        if len(pos) > 1 and (np.diff(pos) == 1).all():
+            return {"rows": [int(labels[0]), int(labels[-1])]}
+        return {"labels": [int(x) for x in labels]}
+
+    def cmd_paste_block(self, card: str, rows: list[int], cols: list[str], values: list[list[Any]]) -> dict:
+        c = self._source(card)
+        self._check_plain_cols(c, cols)
+        if len(values) != len(rows) or any(len(r) != len(cols) for r in values):
+            raise CommandError("The pasted block does not match the selection.")
+        names = [c.edited_cols.name(x) for x in cols]
+        kinds = [E.kind_of(c.edited[n]) for n in names]
+        parsed = [[E.parse_value(v, k) for v, k in zip(r, kinds)] for r in values]
+        if len(rows) == 1 and len(cols) == 1:
+            return self.cmd_edit_cell(card, rows[0], cols[0], values[0][0])
+        prev = [[E.jsonable(c.edited.at[r, n]) for n in names] for r in rows]
+        e = {"op": "loc", **self._rows_spec(c, rows), "cols": cols, "values": parsed, "prev": prev}
+        self._add_edit(c, e)
+        return {}
+
+    def cmd_fill_down(self, card: str, rows: list[int], cols: list[str]) -> dict:
+        c = self._source(card)
+        if len(rows) < 2:
+            raise CommandError("Select at least two rows to fill down.")
+        first = [E.jsonable(c.edited.at[rows[0], c.edited_cols.name(x)]) for x in cols]
+        vals = [list(first) for _ in rows[1:]]
+        return self._raw_block(c, rows[1:], cols, vals)
+
+    def cmd_clear_cells(self, card: str, rows: list[int], cols: list[str]) -> dict:
+        c = self._source(card)
+        return self._raw_block(c, rows, cols, [[None] * len(cols) for _ in rows])
+
+    def _raw_block(self, c: TableCard, rows, cols, vals) -> dict:
+        self._check_plain_cols(c, cols)
+        names = [c.edited_cols.name(x) for x in cols]
+        prev = [[E.jsonable(c.edited.at[r, n]) for n in names] for r in rows]
+        if len(rows) == 1 and len(cols) == 1:
+            self._add_edit(c, {"op": "at", "row": int(rows[0]), "col": cols[0], "value": vals[0][0], "prev": prev[0][0]})
+        else:
+            self._add_edit(c, {"op": "loc", **self._rows_spec(c, rows), "cols": cols, "values": vals, "prev": prev})
+        return {}
+
+    def cmd_insert_rows(self, card: str, pos: int | None = None, count: int = 1) -> dict:
+        c = self._source(card)
+        n = len(c.edited)
+        pos = n if pos is None else max(0, min(int(pos), n))
+        labels = list(range(c.next_row, c.next_row + int(count)))
+        self.touch(c.id)
+        c.next_row += int(count)
+        self._add_edit(c, {"op": "insert_rows", "pos": pos, "labels": labels})
+        return {"labels": labels}
+
+    def cmd_delete_rows(self, card: str, rows: list[int]) -> dict:
+        c = self._source(card)
+        if not rows:
+            return {}
+        self._add_edit(c, {"op": "delete_rows", "labels": [int(r) for r in rows]})
+        return {}
+
+    def cmd_insert_column(self, card: str, name: str = "", pos: int | None = None, kind: str = "text") -> dict:
+        c = self._source(card)
+        existing = c.cols.names()
+        name = N.validate(name, existing, what="column name") if name else N.unique("new column", existing)
+        if kind not in E.KINDS:
+            raise CommandError(f"Unknown column type {kind}.")
+        npos = len(c.edited_cols.pairs) if pos is None else max(0, min(int(pos), len(c.edited_cols.pairs)))
+        self.touch(c.id)
+        cid = c.new_col_id()
+        self._add_edit(c, {"op": "insert_column", "pos": npos, "col": cid, "name": name, "kind": kind})
+        return {"col": cid}
+
+    def cmd_delete_columns(self, card: str, cols: list[str]) -> dict:
+        c = self.table(card)
+        formula_cols = [x for x in cols if c.is_formula(x)]
+        plain = [x for x in cols if not c.is_formula(x)]
+        if plain and c.derived:
+            raise CommandError("Columns of a derived table come from its recipe; detach it to delete them.")
+        self.touch(c.id)
+        if formula_cols:
+            c.formulas = [f for f in c.formulas if f["col"] not in formula_cols]
+            self.mark_dirty(c.id)
+        if plain:
+            self._add_edit(c, {"op": "delete_columns", "cols": plain})
+        return {}
+
+    def cmd_rename_column(self, card: str, col: str, name: str) -> dict:
+        c = self.table(card)
+        others = [n for i, n in c.cols.pairs if i != col]
+        new = N.validate(name, others, what="column name")
+        old = c.cols.name(col)
+        if new == old:
+            return {}
+        self.touch(c.id)
+        if c.is_formula(col):
+            for f in c.formulas:
+                if f["col"] == col:
+                    f["name"] = new
+            self.mark_dirty(c.id)
+        elif c.derived:
+            c.renames[col] = new
+            self.mark_dirty(c.id)
+        else:
+            self._add_edit(c, {"op": "rename_column", "col": col, "old": old, "new": new})
+        return {}
+
+    def cmd_retype_column(self, card: str, col: str, kind: str, format: str | None = None) -> dict:
+        c = self._source(card)
+        self._check_plain_cols(c, [col])
+        if kind not in E.KINDS:
+            raise CommandError(f"Unknown column type {kind}.")
+        e = {"op": "retype", "col": col, "kind": kind}
+        if format:
+            e["format"] = format
+        self._add_edit(c, e)
+        return {}
+
+    def cmd_reorder_columns(self, card: str, order: list[str]) -> dict:
+        c = self._source(card)
+        plain = [x for x in order if not c.is_formula(x)]
+        if sorted(plain) != sorted(c.edited_cols.ids()):
+            raise CommandError("The new order must list every column.")
+        self._add_edit(c, {"op": "reorder_columns", "order": plain, "prev": c.edited_cols.ids()})
+        return {}
+
+    def cmd_revert_edit(self, card: str, n: int) -> dict:
+        c = self._source(card)
+        for e in c.edits:
+            if e["n"] == n:
+                inv = E.invert(e)
+                if inv is None:
+                    raise CommandError("This kind of change can only be undone with Undo, not reverted later.")
+                inv.pop("n", None)
+                self._add_edit(c, inv)
+                return {}
+        raise CommandError("That change is not in the log.")
+
+    # -- view
+
+    def _view_change(self, card: str) -> TableCard:
+        c = self.card(card)
+        if not isinstance(c, TableCard):
+            raise CommandError("Only tables can be sorted or filtered.")
+        self.touch(card)
+        return c
+
+    def cmd_sort(self, card: str, keys: list) -> dict:
+        c = self._view_change(card)
+        c.view["sort"] = [[k, bool(a)] for k, a in keys]
+        c._pos_cache = None
+        return {}
+
+    def cmd_clear_sort(self, card: str) -> dict:
+        return self.cmd_sort(card, [])
+
+    def cmd_filter(self, card: str, col: str, spec: dict | None) -> dict:
+        c = self._view_change(card)
+        if spec:
+            c.view["filters"][col] = spec
+        else:
+            c.view["filters"].pop(col, None)
+        c._pos_cache = None
+        return {}
+
+    def cmd_clear_filter(self, card: str) -> dict:
+        c = self._view_change(card)
+        c.view["filters"] = {}
+        c._pos_cache = None
+        return {}
+
+    def view_positions(self, c: TableCard) -> np.ndarray | None:
+        key = (c.version, json.dumps([c.view.get("sort"), c.view.get("filters")], sort_keys=True, default=str))
+        if c._pos_cache and c._pos_cache[0] == key:
+            return c._pos_cache[1]
+        valid_sort = [[k, a] for k, a in c.view.get("sort", []) if k in c.cols.ids()]
+        valid_filters = {k: v for k, v in c.view.get("filters", {}).items() if k in c.cols.ids()}
+        pos = R.view_positions(c.df, {"sort": valid_sort, "filters": valid_filters}, c.cols.name)
+        c._pos_cache = (key, pos)
+        return pos
+
+    # -- derived tables
+
+    def _derive(self, op: str, inputs: list[str], params: dict, name: str | None = None) -> dict:
+        for i in inputs:
+            self.table(i)
+        recipe = {"op": op, "inputs": list(inputs), **params}
+        src = self.cards[inputs[0]]
+        default = {"pivot": "pivot", "melt": "long", "group_by": "grouped", "join": "joined",
+                   "concat": "stacked", "transpose": "transposed", "dedupe": "unique", "view": "view",
+                   "summary": "summary"}[op]
+        nm = name or f"{src.name} {default}"
+        if op == "join":
+            nm = name or f"{src.name} + {self.cards[inputs[1]].name}"
+        c = self.add_table(None, nm, origin={"type": "derived", "recipe": recipe}, near=inputs[0])
+        self.recompute(only_upto=c.id)
+        if c.error:
+            raise CommandError(c.error)
+        return {"card": c.id}
+
+    def cmd_pivot(self, card: str, index: list[str], columns: list[str], values: list[str], agg: str = "sum",
+                  fill=None, name: str | None = None) -> dict:
+        return self._derive("pivot", [card], {"index": index, "columns": columns, "values": values, "agg": agg,
+                                              "fill": fill}, name)
+
+    def cmd_melt(self, card: str, id_vars: list[str], value_vars: list[str] | None = None,
+                 var_name: str = "variable", value_name: str = "value", name: str | None = None) -> dict:
+        return self._derive("melt", [card], {"id_vars": id_vars, "value_vars": value_vars or [],
+                                             "var_name": var_name, "value_name": value_name}, name)
+
+    def cmd_group_by(self, card: str, keys: list[str], aggs: list[dict], name: str | None = None) -> dict:
+        return self._derive("group_by", [card], {"keys": keys, "aggs": aggs}, name)
+
+    def cmd_join(self, left: str, right: str, on: list, how: str = "inner", suffixes=None,
+                 name: str | None = None) -> dict:
+        if how not in ("inner", "left", "right", "outer"):
+            raise CommandError(f"Unknown join type {how}.")
+        return self._derive("join", [left, right], {"on": on, "how": how,
+                                                    "suffixes": suffixes or ["_left", "_right"]}, name)
+
+    def cmd_concat(self, cards: list[str], name: str | None = None) -> dict:
+        if len(cards) < 2:
+            raise CommandError("Choose at least two tables to stack.")
+        return self._derive("concat", cards, {}, name)
+
+    def cmd_transpose(self, card: str, header: str | None = None, name: str | None = None) -> dict:
+        return self._derive("transpose", [card], {"header": header}, name)
+
+    def cmd_dedupe(self, card: str, subset: list[str] | None = None, keep: str = "first",
+                   name: str | None = None) -> dict:
+        return self._derive("dedupe", [card], {"subset": subset or [], "keep": keep}, name)
+
+    def cmd_summary_stats(self, card: str, name: str | None = None) -> dict:
+        return self._derive("summary", [card], {}, name)
+
+    def cmd_apply_view_as_table(self, card: str, name: str | None = None) -> dict:
+        c = self.table(card)
+        return self._derive("view", [card], {"filters": copy.deepcopy(c.view.get("filters", {})),
+                                              "sort": copy.deepcopy(c.view.get("sort", []))}, name)
+
+    def cmd_edit_recipe(self, card: str, params: dict) -> dict:
+        c = self.table(card)
+        if not c.derived:
+            raise CommandError("This table has no recipe.")
+        self.touch(card)
+        recipe = c.origin["recipe"]
+        for k, v in params.items():
+            if k not in ("op", "inputs"):
+                recipe[k] = v
+        c.edited = None
+        self.mark_dirty(card)
+        self.recompute(only_upto=card)
+        if c.error:
+            raise CommandError(c.error)
+        return {}
+
+    # -- formulas
+
+    def _parse_formula(self, text: str, scope: F.Scope) -> dict:
+        ast = F.parse(text)
+        return F.resolve(ast, scope)
+
+    def cmd_add_formula_column(self, card: str, name: str, text: str, after: str | None = None) -> dict:
+        c = self.table(card)
+        name = N.validate(name, c.cols.names(), what="column name")
+        ast = self._parse_formula(text, self.scope(c))
+        self.touch(card)
+        cid = c.new_col_id()
+        f = {"col": cid, "name": name, "ast": ast, "text": text}
+        c.formulas.append(f)
+        self._check_loops()
+        self.mark_dirty(card)
+        self.recompute(only_upto=card)
+        if f.get("error"):
+            raise CommandError(f["error"])
+        return {"col": cid}
+
+    def cmd_edit_formula_column(self, card: str, col: str, text: str | None = None, name: str | None = None) -> dict:
+        c = self.table(card)
+        f = next((f for f in c.formulas if f["col"] == col), None)
+        if f is None:
+            raise CommandError("That column is not a formula column.")
+        self.touch(card)
+        if name is not None and name != f["name"]:
+            f["name"] = N.validate(name, [n for i, n in c.cols.pairs if i != col], what="column name")
+        if text is not None:
+            f["ast"] = self._parse_formula(text, self.scope(c, upto_col=col))
+            f["text"] = text
+        self._check_loops()
+        self.mark_dirty(card)
+        self.recompute(only_upto=card)
+        if f.get("error"):
+            raise CommandError(f["error"])
+        return {}
+
+    def _check_loops(self) -> None:
+        self.node_order()
+
+    def cmd_new_calc_card(self, name: str = "", x=None, y=None) -> dict:
+        cid = self.new_id()
+        name = N.unique(N.validate(name, what="card name") if name else "calc", self.board_names())
+        w, h = DEFAULT_CALC_SIZE
+        if x is None or y is None:
+            x, y = self._place(None, w, h)
+        self.touch(cid)
+        self.cards[cid] = CalcCard(cid, name, x=x, y=y, w=w, h=h)
+        self.mark_dirty(cid)
+        return {"card": cid}
+
+    def _calc(self, card: str) -> CalcCard:
+        c = self.card(card)
+        if not isinstance(c, CalcCard):
+            raise CommandError("That is not a calc card.")
+        return c
+
+    def cmd_add_calc_value(self, card: str, name: str, text: str) -> dict:
+        c = self._calc(card)
+        name = N.validate(name, self.board_names(), what="name")
+        if not N.is_bare(name, F.FUNCTION_NAMES) and N.fold(name) in {N.fold(f) for f in F.FUNCTION_NAMES}:
+            pass
+        self.touch(card)
+        c.next_value += 1
+        vid = f"v{c.next_value}"
+        v = {"id": vid, "name": name, "ast": None, "text": text}
+        c.values.append(v)  # visible to its own scope for self-reference errors
+        try:
+            v["ast"] = self._parse_formula(text, self.scope(None))
+        except F.FormulaError:
+            c.values.pop()
+            raise
+        self._check_loops()
+        self.mark_dirty(card)
+        self.recompute(only_upto=card)
+        return {"value": vid, "error": v.get("error")}
+
+    def cmd_edit_calc_value(self, card: str, value: str, text: str | None = None, name: str | None = None) -> dict:
+        c = self._calc(card)
+        v = c.value(value)
+        self.touch(card)
+        if name is not None and name != v["name"]:
+            v["name"] = N.validate(name, self.board_names(exclude=(card, value)), what="name")
+            for d in self.dependents(card):
+                self.dirty.add(d)
+        if text is not None:
+            v["ast"] = self._parse_formula(text, self.scope(None))
+            v["text"] = text
+        self._check_loops()
+        self.mark_dirty(card)
+        self.recompute(only_upto=card)
+        return {"error": v.get("error")}
+
+    def cmd_delete_calc_value(self, card: str, value: str) -> dict:
+        c = self._calc(card)
+        users = [self.cards[d].name for d in self.dependents(card)]
+        self.touch(card)
+        c.values = [v for v in c.values if v["id"] != value]
+        self.mark_dirty(card)
+        return {"warning": f"Used by {', '.join(users)}" if users else None}
+
+    # -- analysis
+
+    def cmd_count_duplicates(self, card: str, cols: list[str] | None = None) -> dict:
+        c = self.table(card)
+        names = [c.cols.name(x) for x in cols] if cols else None
+        dup = c.df.duplicated(subset=names, keep=False)
+        extra = c.df.duplicated(subset=names, keep="first")
+        return {"rows_in_groups": int(dup.sum()), "extra_copies": int(extra.sum()), "rows": len(c.df)}
+
+    def cmd_add_conditional_format(self, card: str, rule: dict) -> dict:
+        c = self._view_change(card)
+        rule = dict(rule)
+        if rule.get("kind") == "formula":
+            ast = self._parse_formula(rule.get("text", ""), self.scope(self.table(card)))
+            rule["ast"] = ast
+        c.view.setdefault("formats", [])
+        n = 1 + max([int(r["id"][1:]) for r in c.view["formats"]] or [0])
+        rule["id"] = f"f{n}"
+        c.view["formats"].append(rule)
+        c.fmt_cache = {}
+        self._check_loops()
+        return {"rule": rule["id"]}
+
+    def cmd_remove_conditional_format(self, card: str, rule: str) -> dict:
+        c = self._view_change(card)
+        c.view["formats"] = [r for r in c.view.get("formats", []) if r["id"] != rule]
+        c.fmt_cache = {}
+        return {}
+
+    # -- plots
+
+    def cmd_new_plot(self, card: str, spec: dict | None = None, name: str | None = None) -> dict:
+        src = self.table(card)
+        cid = self.new_id()
+        nm = N.unique(N.validate(name, what="card name") if name else f"{src.name} plot", self.board_names())
+        w, h = DEFAULT_PLOT_SIZE
+        x, y = self._place(card, w, h)
+        p = PlotCard(cid, nm, x=x, y=y, w=w, h=h)
+        p.input = card
+        if spec:
+            p.spec.update(spec)
+        else:
+            num = [i for i, n in src.cols.pairs if src.kind_of(i) in ("int", "float")]
+            p.spec.update(x=num[0] if num else src.cols.ids()[0], y=num[1:2] if len(num) > 1 else [])
+        self.touch(cid)
+        self.cards[cid] = p
+        self.mark_dirty(cid)
+        return {"card": cid}
+
+    def cmd_edit_plot(self, card: str, spec: dict) -> dict:
+        p = self.card(card)
+        if not isinstance(p, PlotCard):
+            raise CommandError("That is not a plot.")
+        self.touch(card)
+        p.spec.update(spec)
+        self.mark_dirty(card)
+        return {}
+
+    def cmd_set_plot_input(self, card: str, input: str) -> dict:
+        p = self.card(card)
+        self.table(input)
+        self.touch(card)
+        p.input = input
+        self.mark_dirty(card)
+        return {}
+
+    # ---- meta for the UI --------------------------------------------------------------
+
+    def meta(self) -> dict:
+        out = []
+        edges = self.edges()
+        for c in self.cards.values():
+            d: dict = {"id": c.id, "kind": c.kind, "name": c.name, "x": c.x, "y": c.y, "w": c.w, "h": c.h,
+                       "version": c.version, "error": c.error, "dirty": c.id in self.dirty}
+            if isinstance(c, TableCard):
+                formulas = {f["col"]: f for f in c.formulas}
+                cols = []
+                if c.df is not None:
+                    for i, n in c.cols.pairs:
+                        f = formulas.get(i)
+                        cols.append({"id": i, "name": n, "kind": E.kind_of(c.df[n]),
+                                     "formula": f.get("text") if f else None,
+                                     "formula_error": f.get("error") if f else None,
+                                     "width": c.view.get("widths", {}).get(i)})
+                pos = self.view_positions(c) if c.df is not None else None
+                d.update(origin={k: v for k, v in c.origin.items() if k != "detached_from"},
+                         derived=c.derived, frozen=c.frozen,
+                         nrows=0 if c.df is None else len(c.df),
+                         nview=(0 if c.df is None else len(c.df)) if pos is None else len(pos),
+                         columns=cols, view={k: v for k, v in c.view.items()},
+                         edits=len(c.edits), import_changes=c.import_changes,
+                         uses=({k: sorted(v) for k, v in R.input_columns_used(c.origin["recipe"]).items()}
+                               if c.derived else {}))
+                for r in d["view"].get("formats", []):
+                    r.pop("ast", None)
+                d["view"] = json.loads(json.dumps(d["view"], default=str))
+            elif isinstance(c, PlotCard):
+                d.update(input=c.input, spec=c.spec)
+            elif isinstance(c, CalcCard):
+                d.update(values=[{k: v.get(k) for k in ("id", "name", "text", "value", "error")} for v in c.values])
+            out.append(d)
+        return {"cards": out, "edges": edges, "can_undo": bool(self.undo_stack), "can_redo": bool(self.redo_stack),
+                "undo_label": self.undo_stack[-1][0] if self.undo_stack else None,
+                "redo_label": self.redo_stack[-1][0] if self.redo_stack else None,
+                "path": self.path, "modified": self.modified}
+
+    def changes(self, card: str) -> list[dict]:
+        c = self.card(card)
+        if not isinstance(c, TableCard) or c.derived:
+            return []
+        cols = c.base_cols.copy()
+        out = []
+        for e in c.edits:
+            try:
+                code = E.code(e, cols, f"block_{e['n']}")
+                desc = E.describe(e, cols)
+                df_dummy = None
+                _advance_cols(cols, e)
+            except E.EditError as ex:
+                code, desc = f"# {ex}", str(ex)
+            out.append({"n": e["n"], "op": e["op"], "description": desc, "code": code,
+                        "revertable": E.invert(e) is not None, "t": e.get("t")})
+            del df_dummy
+        return out
+
+
+def _advance_cols(cols: Columns, e: dict) -> None:
+    """Update column names/ids as `e` would, without data."""
+    op = e["op"]
+    if op == "insert_column":
+        cols.pairs.insert(e["pos"], (e["col"], e["name"]))
+    elif op == "delete_columns":
+        cols.pairs = [p for p in cols.pairs if p[0] not in e["cols"]]
+    elif op == "rename_column":
+        cols.pairs = [(i, e["new"] if i == e["col"] else n) for i, n in cols.pairs]
+    elif op == "reorder_columns":
+        cols.pairs = [(i, cols.name(i)) for i in e["order"]]
+
+
+def _strip_ids(ast: dict) -> dict:
+    return ast

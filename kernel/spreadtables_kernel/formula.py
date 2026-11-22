@@ -1,0 +1,897 @@
+"""SpreadTables formula language (SPEC section 7).
+
+lex() -> tokens (also used for colouring; mirrored by app/src/formula/lexer.ts)
+parse() -> AST with names           resolve() -> AST with ids (stored)
+render() -> canonical text from AST with ids (current names)
+compile_() -> (pandas code string, kind)
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+import numpy as np
+import pandas as pd
+
+from . import names as N
+
+
+class FormulaError(Exception):
+    def __init__(self, message: str, start: int = 0, end: int = 0):
+        super().__init__(message)
+        self.message = message
+        self.start = start
+        self.end = end
+
+    def to_json(self) -> dict:
+        return {"message": self.message, "start": self.start, "end": self.end}
+
+
+# =============================================================================
+# Lexer
+# =============================================================================
+
+@dataclass
+class Token:
+    kind: str  # column board func keyword argname number string op punct error space
+    text: str
+    start: int
+    end: int
+    value: Any = None
+    error: str | None = None
+
+    def to_json(self) -> dict:
+        d = {"kind": self.kind, "text": self.text, "start": self.start, "end": self.end}
+        if self.error:
+            d["error"] = self.error
+        return d
+
+
+_NUM_RE = re.compile(r"(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?")
+_IDENT_RE = re.compile(r"[^\W\d]\w*", re.UNICODE)
+_OPS = ("<=", ">=", "<>", "??", "+", "-", "*", "/", "^", "%", "=", "<", ">", "&")
+ARG_NAMES = {"by"}
+
+
+def lex(src: str, *, keep_space: bool = False) -> list[Token]:
+    toks: list[Token] = []
+    i, n = 0, len(src)
+    if src.startswith("="):
+        toks.append(Token("punct", "=", 0, 1))
+        i = 1
+    while i < n:
+        ch = src[i]
+        if ch.isspace():
+            j = i
+            while j < n and src[j].isspace():
+                j += 1
+            if keep_space:
+                toks.append(Token("space", src[i:j], i, j))
+            i = j
+            continue
+        if ch == "[" or ch == "{":
+            close = "]" if ch == "[" else "}"
+            j = i + 1
+            buf = []
+            ok = False
+            while j < n:
+                if src[j] == close:
+                    if j + 1 < n and src[j + 1] == close:
+                        buf.append(close)
+                        j += 2
+                        continue
+                    ok = True
+                    j += 1
+                    break
+                buf.append(src[j])
+                j += 1
+            kind = "column" if ch == "[" else "board"
+            if not ok:
+                toks.append(Token(kind, src[i:j], i, j, "".join(buf), f"Missing closing “{close}”."))
+            else:
+                toks.append(Token(kind, src[i:j], i, j, "".join(buf)))
+            i = j
+            continue
+        if ch == '"':
+            j = i + 1
+            buf = []
+            ok = False
+            while j < n:
+                if src[j] == '"':
+                    if j + 1 < n and src[j + 1] == '"':
+                        buf.append('"')
+                        j += 2
+                        continue
+                    ok = True
+                    j += 1
+                    break
+                buf.append(src[j])
+                j += 1
+            toks.append(Token("string", src[i:j], i, j, "".join(buf), None if ok else "Missing closing quote."))
+            i = j
+            continue
+        m = _NUM_RE.match(src, i)
+        if m and (ch.isdigit() or ch == "."):
+            text = m.group(0)
+            v = float(text)
+            if v.is_integer() and "." not in text and "e" not in text.lower():
+                v = int(text)
+            toks.append(Token("number", text, i, m.end(), v))
+            i = m.end()
+            continue
+        m = _IDENT_RE.match(src, i)
+        if m:
+            word = m.group(0)
+            j = m.end()
+            k = j
+            while k < n and src[k].isspace():
+                k += 1
+            nxt = src[k] if k < n else ""
+            if word in N.KEYWORDS:
+                toks.append(Token("keyword", word, i, j, word))
+            elif word.lower() in N.KEYWORDS:
+                toks.append(Token("keyword", word, i, j, word.lower(),
+                                  f"Keywords are lowercase: write “{word.lower()}”."))
+            elif nxt == "(":
+                toks.append(Token("func", word, i, j, word.upper()))
+            elif word in ARG_NAMES and nxt == "=" and src[k:k + 2] not in ("=<", "=>"):
+                toks.append(Token("argname", word, i, j, word))
+            else:
+                toks.append(Token("board", word, i, j, word))
+            i = j
+            continue
+        for op in _OPS:
+            if src.startswith(op, i):
+                toks.append(Token("op", op, i, i + len(op), op))
+                i += len(op)
+                break
+        else:
+            if ch in "(),":
+                toks.append(Token("punct", ch, i, i + 1, ch))
+            else:
+                toks.append(Token("error", ch, i, i + 1, None, f"Unexpected character “{ch}”."))
+            i += 1
+    return toks
+
+
+# =============================================================================
+# Parser (Pratt) -> AST with names
+# =============================================================================
+
+BINARY_PREC = {
+    "??": 1, "or": 2, "and": 3,
+    "=": 5, "<>": 5, "<": 5, "<=": 5, ">": 5, ">=": 5, "in": 5,
+    "&": 6, "+": 7, "-": 7, "*": 8, "/": 8, "%": 8, "^": 10,
+}
+NOT_PREC = 4
+NEG_PREC = 9
+
+
+class _Parser:
+    def __init__(self, src: str):
+        self.src = src
+        self.toks = [t for t in lex(src) if t.kind != "space"]
+        if self.toks and self.toks[0].kind == "punct" and self.toks[0].text == "=" and self.toks[0].start == 0:
+            self.toks = self.toks[1:]
+        for t in self.toks:
+            if t.error:
+                raise FormulaError(t.error, t.start, t.end)
+        self.i = 0
+
+    def peek(self) -> Token | None:
+        return self.toks[self.i] if self.i < len(self.toks) else None
+
+    def next(self) -> Token:
+        t = self.peek()
+        if t is None:
+            raise FormulaError("The formula ends too early.", len(self.src), len(self.src))
+        self.i += 1
+        return t
+
+    def expect(self, text: str) -> Token:
+        t = self.next()
+        if t.text != text or t.kind not in ("punct", "op"):
+            raise FormulaError(f"Expected “{text}”.", t.start, t.end)
+        return t
+
+    def parse(self) -> dict:
+        if not self.toks:
+            raise FormulaError("The formula is empty.", 0, 0)
+        node = self.expr(0)
+        t = self.peek()
+        if t is not None:
+            raise FormulaError(f"Unexpected “{t.text}”.", t.start, t.end)
+        return node
+
+    def expr(self, min_prec: int) -> dict:
+        left = self.prefix()
+        while True:
+            t = self.peek()
+            if t is None:
+                break
+            op = t.value if t.kind in ("op", "keyword") else None
+            if op not in BINARY_PREC or (t.kind == "keyword" and op not in ("and", "or", "in")):
+                break
+            prec = BINARY_PREC[op]
+            if prec < min_prec:
+                break
+            self.next()
+            if op == "in":
+                self.expect("(")
+                items = [self.expr(0)]
+                while self.peek() is not None and self.peek().text == ",":
+                    self.next()
+                    items.append(self.expr(0))
+                self.expect(")")
+                left = {"t": "in", "a": left, "items": items, "s": [left.get("s", [0])[0], self.toks[self.i - 1].end]}
+                continue
+            right = self.expr(prec + 1 if op != "^" else prec)
+            left = {"t": "bin", "op": op, "a": left, "b": right, "s": [left["s"][0], right["s"][1]]}
+        return left
+
+    def prefix(self) -> dict:
+        t = self.next()
+        s = [t.start, t.end]
+        if t.kind == "number":
+            return {"t": "num", "v": t.value, "s": s}
+        if t.kind == "string":
+            return {"t": "str", "v": t.value, "s": s}
+        if t.kind == "keyword":
+            if t.value in ("true", "false"):
+                return {"t": "bool", "v": t.value == "true", "s": s}
+            if t.value == "na":
+                return {"t": "na", "s": s}
+            if t.value == "not":
+                a = self.expr(NOT_PREC)
+                return {"t": "un", "op": "not", "a": a, "s": [t.start, a["s"][1]]}
+            raise FormulaError(f"Unexpected “{t.text}”.", t.start, t.end)
+        if t.kind == "op" and t.value in ("-", "+"):
+            a = self.expr(NEG_PREC)
+            if t.value == "+":
+                return a
+            return {"t": "un", "op": "-", "a": a, "s": [t.start, a["s"][1]]}
+        if t.kind == "column":
+            return {"t": "col", "name": N.normalize(t.value), "s": s}
+        if t.kind == "board":
+            nxt = self.peek()
+            if nxt is not None and nxt.kind == "column" and nxt.start == t.end:
+                self.next()
+                return {"t": "tcol", "cardname": N.normalize(t.value), "name": N.normalize(nxt.value),
+                        "s": [t.start, nxt.end]}
+            return {"t": "val", "name": N.normalize(t.value), "s": s}
+        if t.kind == "func":
+            self.expect("(")
+            args: list[dict] = []
+            kw: dict[str, dict] = {}
+            if self.peek() is not None and self.peek().text == ")":
+                self.next()
+            else:
+                while True:
+                    a = self.peek()
+                    if a is not None and a.kind == "argname":
+                        self.next()
+                        self.expect("=")
+                        kw[a.value] = self.expr(0)
+                    else:
+                        if kw:
+                            raise FormulaError("Positional arguments must come before named ones.", a.start if a else 0, a.end if a else 0)
+                        args.append(self.expr(0))
+                    sep = self.next()
+                    if sep.text == ")":
+                        break
+                    if sep.text != ",":
+                        raise FormulaError("Expected “,” or “)”.", sep.start, sep.end)
+            end = self.toks[self.i - 1].end
+            if t.value not in FUNCTIONS:
+                raise FormulaError(f"Unknown function {t.value}.", t.start, t.end)
+            spec = FUNCTIONS[t.value]
+            if not (spec[0] <= len(args) <= spec[1]):
+                lo, hi = spec[0], spec[1]
+                want = f"{lo}" if lo == hi else (f"{lo} to {hi}" if hi < 99 else f"at least {lo}")
+                raise FormulaError(f"{t.value} takes {want} argument{'s' if hi != 1 else ''}.", t.start, end)
+            for kname in kw:
+                if kname not in spec[3]:
+                    raise FormulaError(f"{t.value} has no argument “{kname}”.", t.start, end)
+            return {"t": "call", "f": t.value, "args": args, "kw": kw, "s": [t.start, end]}
+        if t.kind == "punct" and t.text == "(":
+            inner = self.expr(0)
+            self.expect(")")
+            return {"t": "paren", "a": inner, "s": [t.start, self.toks[self.i - 1].end]}
+        raise FormulaError(f"Unexpected “{t.text}”.", t.start, t.end)
+
+
+def parse(src: str) -> dict:
+    return _Parser(src).parse()
+
+
+# =============================================================================
+# Resolution: names -> ids, and back
+# =============================================================================
+
+@dataclass
+class Scope:
+    """What a formula can see.
+
+    cols: name -> col id of the current table (None for calc values)
+    board: callable(name) -> ("table", card_id) | ("value", card_id, value_id) | None
+    table_cols: callable(card_id) -> {name: col_id}
+    """
+    cols: dict[str, str] | None
+    board: Callable[[str], tuple | None]
+    table_cols: Callable[[str], dict[str, str]]
+
+
+def _find(d: dict[str, str], name: str) -> str | None:
+    if name in d:
+        return d[name]
+    key = N.fold(name)
+    for k, v in d.items():
+        if N.fold(k) == key:
+            return v
+    return None
+
+
+def resolve(ast: dict, scope: Scope) -> dict:
+    def go(n: dict) -> dict:
+        t = n["t"]
+        if t == "col":
+            if scope.cols is None:
+                raise FormulaError("Calc values have no own columns: write table[column].", *n["s"])
+            cid = _find(scope.cols, n["name"])
+            if cid is None:
+                raise FormulaError(f"No column “{n['name']}” here.", *n["s"])
+            return {**n, "id": cid}
+        if t == "tcol":
+            ref = scope.board(n["cardname"])
+            if ref is None or ref[0] != "table":
+                raise FormulaError(f"No table called “{n['cardname']}”.", *n["s"])
+            cid = _find(scope.table_cols(ref[1]), n["name"])
+            if cid is None:
+                raise FormulaError(f"Table “{n['cardname']}” has no column “{n['name']}”.", *n["s"])
+            return {**n, "card": ref[1], "id": cid}
+        if t == "val":
+            ref = scope.board(n["name"])
+            if ref is None:
+                raise FormulaError(f"Nothing called “{n['name']}” on the board.", *n["s"])
+            if ref[0] != "value":
+                raise FormulaError(f"“{n['name']}” is a table; write {n['name']}[column].", *n["s"])
+            return {**n, "card": ref[1], "vid": ref[2]}
+        out = dict(n)
+        for k in ("a", "b"):
+            if k in n:
+                out[k] = go(n[k])
+        if "items" in n:
+            out["items"] = [go(x) for x in n["items"]]
+        if "args" in n:
+            out["args"] = [go(x) for x in n["args"]]
+            out["kw"] = {k: go(v) for k, v in n["kw"].items()}
+        return out
+    return go(ast)
+
+
+def references(ast: dict) -> tuple[set[str], set[str], set[tuple[str, str]]]:
+    """(own column ids, other card ids, calc value refs (card, vid))."""
+    cols: set[str] = set()
+    cards: set[str] = set()
+    vals: set[tuple[str, str]] = set()
+
+    def go(n: dict):
+        t = n["t"]
+        if t == "col":
+            cols.add(n["id"])
+        elif t == "tcol":
+            cards.add(n["card"])
+        elif t == "val":
+            cards.add(n["card"])
+            vals.add((n["card"], n["vid"]))
+        for k in ("a", "b"):
+            if k in n:
+                go(n[k])
+        for x in n.get("items", []) + n.get("args", []) + list(n.get("kw", {}).values()):
+            go(x)
+    go(ast)
+    return cols, cards, vals
+
+
+def reference_details(ast: dict) -> tuple[set[str], set[tuple[str, str]], set[tuple[str, str]]]:
+    """(own column ids, (card, column id) of other tables, (card, value id))."""
+    own: set[str] = set()
+    tcols: set[tuple[str, str]] = set()
+    vals: set[tuple[str, str]] = set()
+
+    def go(n: dict):
+        t = n["t"]
+        if t == "col":
+            own.add(n["id"])
+        elif t == "tcol":
+            tcols.add((n["card"], n["id"]))
+        elif t == "val":
+            vals.add((n["card"], n["vid"]))
+        for k in ("a", "b"):
+            if k in n:
+                go(n[k])
+        for x in n.get("items", []) + n.get("args", []) + list(n.get("kw", {}).values()):
+            go(x)
+    go(ast)
+    return own, tcols, vals
+
+
+@dataclass
+class Namer:
+    """Current names, for rendering and compiling resolved ASTs."""
+    col: Callable[[str], str]                 # own col id -> name
+    card: Callable[[str], str]                # card id -> board name
+    tcol: Callable[[str, str], str]           # (card id, col id) -> name
+    value: Callable[[str, str], str]          # (card id, value id) -> board name
+    pyname: Callable[[str], str] = lambda c: c                 # card id -> python var
+    pyvalue: Callable[[str, str], str] = lambda c, v: v        # value -> python var
+
+
+_RENDER_PREC = {**BINARY_PREC}
+
+
+def render(ast: dict, namer: Namer) -> str:
+    fnames = set(FUNCTIONS)
+
+    def go(n: dict, parent: int = 0) -> str:
+        t = n["t"]
+        if t == "num":
+            v = n["v"]
+            return repr(v) if isinstance(v, float) else str(v)
+        if t == "str":
+            return '"' + n["v"].replace('"', '""') + '"'
+        if t == "bool":
+            return "true" if n["v"] else "false"
+        if t == "na":
+            return "na"
+        if t == "col":
+            return N.quote_column(namer.col(n["id"]) if "id" in n else n["name"])
+        if t == "tcol":
+            card = namer.card(n["card"]) if "card" in n else n["cardname"]
+            col = namer.tcol(n["card"], n["id"]) if "id" in n else n["name"]
+            return N.quote_board(card, fnames) + N.quote_column(col)
+        if t == "val":
+            return N.quote_board(namer.value(n["card"], n["vid"]) if "vid" in n else n["name"], fnames)
+        if t == "paren":
+            return "(" + go(n["a"]) + ")"
+        if t == "un":
+            if n["op"] == "not":
+                s = "not " + go(n["a"], NOT_PREC)
+                return f"({s})" if parent > NOT_PREC else s
+            s = "-" + go(n["a"], NEG_PREC)
+            return f"({s})" if parent > NEG_PREC else s
+        if t == "bin":
+            p = BINARY_PREC[n["op"]]
+            right_p = p if n["op"] == "^" else p + 1
+            left_p = p + 1 if n["op"] == "^" else p
+            s = f"{go(n['a'], left_p)} {n['op']} {go(n['b'], right_p)}"
+            return f"({s})" if parent > p else s
+        if t == "in":
+            s = go(n["a"], 6) + " in (" + ", ".join(go(x) for x in n["items"]) + ")"
+            return f"({s})" if parent > 5 else s
+        if t == "call":
+            parts = [go(a) for a in n["args"]] + [f"{k}={go(v)}" for k, v in n["kw"].items()]
+            return f"{n['f']}(" + ", ".join(parts) + ")"
+        raise ValueError(t)
+    return "=" + go(ast)
+
+
+# =============================================================================
+# Compiler -> pandas code
+# =============================================================================
+# kinds: "s" = series aligned with the current table, "c" = scalar, "o:<card>" = series of another table
+
+def _is_series(k: str) -> bool:
+    return k == "s" or k.startswith("o:")
+
+
+@dataclass
+class _C:
+    namer: Namer
+    has_table: bool
+    df: str = "df"
+    uses: set[str] = field(default_factory=set)
+
+    def merge(self, kinds: list[str], n: dict) -> str:
+        series = {k for k in kinds if _is_series(k)}
+        if len(series) > 1:
+            raise FormulaError("Columns of another table can only be used inside an aggregate "
+                               "(such as SUM) or LOOKUP.", *n["s"])
+        return series.pop() if series else "c"
+
+
+def compile_(ast: dict, namer: Namer, *, has_table: bool = True, df: str = "df") -> tuple[str, str]:
+    c = _C(namer, has_table, df)
+    code, kind = _comp(ast, c)
+    return code, kind
+
+
+def _lit(v) -> str:
+    if isinstance(v, float) and math.isinf(v):
+        return "np.inf"
+    return repr(v)
+
+
+def _comp(n: dict, c: _C) -> tuple[str, str]:
+    t = n["t"]
+    if t == "num":
+        return _lit(n["v"]), "c"
+    if t == "str":
+        return repr(n["v"]), "c"
+    if t == "bool":
+        return ("True" if n["v"] else "False"), "c"
+    if t == "na":
+        return "pd.NA", "c"
+    if t == "col":
+        return f"{c.df}[{c.namer.col(n['id'])!r}]", "s"
+    if t == "tcol":
+        return f"{c.namer.pyname(n['card'])}[{c.namer.tcol(n['card'], n['id'])!r}]", f"o:{n['card']}"
+    if t == "val":
+        return c.namer.pyvalue(n["card"], n["vid"]), "c"
+    if t == "paren":
+        code, k = _comp(n["a"], c)
+        return f"({code})", k
+    if t == "un":
+        code, k = _comp(n["a"], c)
+        if n["op"] == "-":
+            return f"-{code}", k
+        return (f"~({code})", k) if _is_series(k) else (f"(not {code})", k)
+    if t == "in":
+        a, k = _comp(n["a"], c)
+        items = []
+        for x in n["items"]:
+            code, kx = _comp(x, c)
+            if _is_series(kx):
+                raise FormulaError("The list after “in” must hold single values.", *x["s"])
+            items.append(code)
+        lst = "[" + ", ".join(items) + "]"
+        return (f"{a}.isin({lst})", k) if _is_series(k) else (f"({a} in {lst})", k)
+    if t == "bin":
+        a, ka = _comp(n["a"], c)
+        b, kb = _comp(n["b"], c)
+        k = c.merge([ka, kb], n)
+        op = n["op"]
+        if op == "??":
+            if _is_series(ka):
+                return f"{a}.fillna({b})", k
+            if _is_series(kb):
+                raise FormulaError("The left side of ?? must be a column when the right side is.", *n["s"])
+            return f"({b} if pd.isna({a}) else {a})", k
+        if op in ("and", "or"):
+            sym = "&" if op == "and" else "|"
+            if k == "c":
+                return f"({a} {op} {b})", k
+            return f"({a} {sym} {b})", k
+        if op == "&":
+            sa = f"{a}.astype('str')" if _is_series(ka) else f"str({a})"
+            sb = f"{b}.astype('str')" if _is_series(kb) else f"str({b})"
+            return f"({sa} + {sb})", k
+        pyop = {"=": "==", "<>": "!=", "^": "**"}.get(op, op)
+        return f"({a} {pyop} {b})", k
+    if t == "call":
+        spec = FUNCTIONS[n["f"]]
+        lo, hi = spec[0], spec[1]
+        if not (lo <= len(n["args"]) <= hi):
+            want = f"{lo}" if lo == hi else (f"{lo} to {hi}" if hi < 99 else f"at least {lo}")
+            raise FormulaError(f"{n['f']} takes {want} argument{'s' if hi != 1 else ''}.", *n["s"])
+        for kname in n["kw"]:
+            if kname not in spec[3]:
+                raise FormulaError(f"{n['f']} has no argument “{kname}”.", *n["s"])
+        args = [_comp(a, c) for a in n["args"]]
+        kw = {k: _comp(v, c) for k, v in n["kw"].items()}
+        return spec[2](c, n, args, kw)
+    raise FormulaError(f"Cannot compile {t}.", *n.get("s", (0, 0)))
+
+
+# ---- function implementations ---------------------------------------------------
+
+def _np1(fn: str):
+    def f(c, n, args, kw):
+        (a, k), = args
+        return f"np.{fn}({a})", k
+    return f
+
+
+def _round(c, n, args, kw):
+    a, k = args[0]
+    d = args[1][0] if len(args) > 1 else "0"
+    return (f"{a}.round({d})", k) if _is_series(k) else (f"round({a}, {d})", k)
+
+
+def _log(c, n, args, kw):
+    a, k = args[0]
+    if len(args) == 1:
+        return f"np.log10({a})", k
+    return f"(np.log({a}) / np.log({args[1][0]}))", c.merge([k, args[1][1]], n)
+
+
+def _binop(sym: str):
+    def f(c, n, args, kw):
+        (a, ka), (b, kb) = args
+        return f"({a} {sym} {b})", c.merge([ka, kb], n)
+    return f
+
+
+def _clip(c, n, args, kw):
+    (a, k), (lo, _), (hi, _) = args
+    return (f"{a}.clip({lo}, {hi})", k) if _is_series(k) else (f"min(max({a}, {lo}), {hi})", k)
+
+
+def _if(c, n, args, kw):
+    (cond, kc), (a, ka), (b, kb) = args
+    k = c.merge([kc, ka, kb], n)
+    if k == "c":
+        return f"({a} if {cond} else {b})", k
+    idx = f"{c.df}.index" if k == "s" else f"{c.namer.pyname(k[2:])}.index"
+    cnd = f"{cond}.fillna(False).astype(bool)" if _is_series(kc) else cond
+    return f"pd.Series(np.where({cnd}, {a}, {b}), index={idx})", k
+
+
+def _ifs(c, n, args, kw):
+    pairs = args[: len(args) - len(args) % 2]
+    default = args[-1][0] if len(args) % 2 else "None"
+    k = c.merge([x[1] for x in args], n)
+    conds = ", ".join(f"{x[0]}.fillna(False).astype(bool)" if _is_series(x[1]) else x[0] for x in pairs[0::2])
+    vals = ", ".join(x[0] for x in pairs[1::2])
+    if k == "c":
+        chain = default
+        for (cc, _), (v, _) in reversed(list(zip(pairs[0::2], pairs[1::2]))):
+            chain = f"({v} if {cc} else {chain})"
+        return chain, k
+    idx = f"{c.df}.index" if k == "s" else f"{c.namer.pyname(k[2:])}.index"
+    return f"pd.Series(np.select([{conds}], [{vals}], default={default}), index={idx})", k
+
+
+def _isna(c, n, args, kw):
+    (a, k), = args
+    return (f"{a}.isna()", k) if _is_series(k) else (f"pd.isna({a})", k)
+
+
+def _coalesce(c, n, args, kw):
+    a, k = args[0]
+    if not _is_series(k):
+        raise FormulaError("COALESCE needs a column as its first argument.", *n["s"])
+    for b, kb in args[1:]:
+        a = f"{a}.fillna({b})"
+    return a, c.merge([x[1] for x in args], n)
+
+
+def _between(c, n, args, kw):
+    (a, k), (lo, _), (hi, _) = args
+    return (f"{a}.between({lo}, {hi})", k) if _is_series(k) else (f"({lo} <= {a} <= {hi})", k)
+
+
+def _str_method(series_tpl: str, scalar_tpl: str):
+    def f(c, n, args, kw):
+        a, k = args[0]
+        rest = [x[0] for x in args[1:]]
+        tpl = series_tpl if _is_series(k) else scalar_tpl
+        return tpl.format(a, *rest), c.merge([x[1] for x in args], n)
+    return f
+
+
+def _mid(c, n, args, kw):
+    (a, k), (s, _), (ln, _) = args
+    try:
+        s0 = int(s) - 1
+        sl = f"{s0}:{s0 + int(ln)}"
+    except ValueError:
+        sl = f"{s} - 1:{s} - 1 + {ln}"
+    return (f"{a}.str[{sl}]", k) if _is_series(k) else (f"{a}[{sl}]", k)
+
+
+def _concat(c, n, args, kw):
+    parts = [f"{a}.astype('str')" if _is_series(k) else f"str({a})" for a, k in args]
+    return "(" + " + ".join(parts) + ")", c.merge([x[1] for x in args], n)
+
+
+def _dt(a: str, k: str) -> str:
+    return f"pd.to_datetime({a})" if _is_series(k) else f"pd.Timestamp({a})"
+
+
+def _datepart(attr: str, add: str = ""):
+    def f(c, n, args, kw):
+        (a, k), = args
+        return (f"{_dt(a, k)}.dt.{attr}{add}", k) if _is_series(k) else (f"({_dt(a, k)}.{attr}{add})", k)
+    return f
+
+
+def _date(c, n, args, kw):
+    return f"pd.Timestamp({args[0][0]}, {args[1][0]}, {args[2][0]})", "c"
+
+
+def _today(c, n, args, kw):
+    return "pd.Timestamp.today().normalize()", "c"
+
+
+def _datediff(c, n, args, kw):
+    (a, ka), (b, kb) = args
+    k = c.merge([ka, kb], n)
+    expr = f"({_dt(b, kb)} - {_dt(a, ka)})"
+    return (f"{expr}.dt.days", k) if k != "c" else (f"{expr}.days", k)
+
+
+def _eomonth(c, n, args, kw):
+    (a, k), = args
+    return f"({_dt(a, k)} + pd.offsets.MonthEnd(0))", k
+
+
+_AGG = {"SUM": "sum", "MEAN": "mean", "MEDIAN": "median", "MIN": "min", "MAX": "max", "COUNT": "count",
+        "COUNTUNIQUE": "nunique", "STD": "std", "VAR": "var"}
+
+
+def _by(c: _C, n: dict, kw: dict, k: str) -> str | None:
+    if "by" not in kw:
+        return None
+    g, kg = kw["by"]
+    if k != "s" or kg != "s":
+        raise FormulaError("by= groups columns of the current table only.", *n["s"])
+    return g
+
+
+def _agg(name: str):
+    method = _AGG[name]
+
+    def f(c, n, args, kw):
+        if name in ("MIN", "MAX") and len(args) > 1:
+            fn = "np.minimum" if name == "MIN" else "np.maximum"
+            code = args[0][0]
+            for b, _ in args[1:]:
+                code = f"{fn}({code}, {b})"
+            return code, c.merge([x[1] for x in args], n)
+        a, k = args[0]
+        if not _is_series(k):
+            raise FormulaError(f"{name} needs a column.", *n["s"])
+        g = _by(c, n, kw, k)
+        if g is not None:
+            return f"{a}.groupby({g}).transform({method!r})", "s"
+        return f"{a}.{method}()", "c"
+    return f
+
+
+def _counta(c, n, args, kw):
+    a, k = args[0]
+    g = _by(c, n, kw, k)
+    if g is not None:
+        return f"{a}.groupby({g}).transform('size')", "s"
+    return f"len({a})", "c"
+
+
+def _quantile(c, n, args, kw):
+    (a, k), (q, _) = args
+    g = _by(c, n, kw, k)
+    if g is not None:
+        return f"{a}.groupby({g}).transform(lambda s: s.quantile({q}))", "s"
+    return f"{a}.quantile({q})", "c"
+
+
+def _aggif(method: str):
+    def f(c, n, args, kw):
+        if method == "count" and len(args) == 1:
+            cond, k = args[0]
+            if not _is_series(k):
+                raise FormulaError("COUNTIF needs a condition on a column.", *n["s"])
+            return f"int({cond}.fillna(False).sum())", "c"
+        (a, ka), (cond, kc) = args
+        if ka != kc or not _is_series(ka):
+            raise FormulaError("The values and the condition must come from the same table.", *n["s"])
+        return f"{a}[{cond}.fillna(False).astype(bool)].{method}()", "c"
+    return f
+
+
+def _window(kind: str):
+    def f(c, n, args, kw):
+        if kind == "ROWNUM":
+            if not c.has_table:
+                raise FormulaError("ROWNUM only works in a table.", *n["s"])
+            if "by" in kw:
+                return f"({c.df}.groupby({kw['by'][0]}).cumcount() + 1)", "s"
+            return f"pd.Series(np.arange(1, len({c.df}) + 1), index={c.df}.index)", "s"
+        a, k = args[0]
+        if k != "s":
+            raise FormulaError(f"{kind} needs a column of this table.", *n["s"])
+        g = _by(c, n, kw, k)
+        base = f"{a}.groupby({g})" if g is not None else a
+        if kind == "RANK":
+            return f"{base}.rank(method='min', ascending=False)", "s"
+        if kind == "CUMSUM":
+            return f"{base}.cumsum()", "s"
+        steps = args[1][0] if len(args) > 1 else "1"
+        return (f"{base}.shift({steps})" if kind == "LAG" else f"{base}.shift(-{steps})"), "s"
+    return f
+
+
+def _lookup(c, n, args, kw):
+    (key, kk) = args[0]
+    nk, nv = n["args"][1], n["args"][2]
+    if nk["t"] != "tcol" or nv["t"] != "tcol" or nk["card"] != nv["card"]:
+        raise FormulaError("LOOKUP(key, table[key column], table[value column]): both columns must "
+                           "come from the same table.", *n["s"])
+    tbl = c.namer.pyname(nk["card"])
+    kc = c.namer.tcol(nk["card"], nk["id"])
+    vc = c.namer.tcol(nv["card"], nv["id"])
+    mapping = f"{tbl}.drop_duplicates(subset=[{kc!r}]).set_index({kc!r})[{vc!r}]"
+    if _is_series(kk):
+        return f"{key}.map({mapping})", kk
+    return f"{mapping}.get({key})", "c"
+
+
+def _text(c, n, args, kw):
+    (a, k), = args
+    return (f"{a}.astype('str')", k) if _is_series(k) else (f"str({a})", k)
+
+
+# name -> (min args, max args, compiler, allowed keyword args, category)
+FUNCTIONS: dict[str, tuple] = {
+    # math
+    "ABS": (1, 1, _np1("abs"), (), "math"),
+    "ROUND": (1, 2, _round, (), "math"),
+    "FLOOR": (1, 1, _np1("floor"), (), "math"),
+    "CEIL": (1, 1, _np1("ceil"), (), "math"),
+    "SQRT": (1, 1, _np1("sqrt"), (), "math"),
+    "LOG": (1, 2, _log, (), "math"),
+    "LN": (1, 1, _np1("log"), (), "math"),
+    "EXP": (1, 1, _np1("exp"), (), "math"),
+    "POWER": (2, 2, _binop("**"), (), "math"),
+    "MOD": (2, 2, _binop("%"), (), "math"),
+    "SIGN": (1, 1, _np1("sign"), (), "math"),
+    "CLIP": (3, 3, _clip, (), "math"),
+    # logic
+    "IF": (3, 3, _if, (), "logic"),
+    "IFS": (2, 99, _ifs, (), "logic"),
+    "ISNA": (1, 1, _isna, (), "logic"),
+    "COALESCE": (2, 99, _coalesce, (), "logic"),
+    "BETWEEN": (3, 3, _between, (), "logic"),
+    # text
+    "LEN": (1, 1, _str_method("{0}.str.len()", "len({0})"), (), "text"),
+    "UPPER": (1, 1, _str_method("{0}.str.upper()", "{0}.upper()"), (), "text"),
+    "LOWER": (1, 1, _str_method("{0}.str.lower()", "{0}.lower()"), (), "text"),
+    "TRIM": (1, 1, _str_method("{0}.str.strip()", "{0}.strip()"), (), "text"),
+    "LEFT": (2, 2, _str_method("{0}.str[:{1}]", "{0}[:{1}]"), (), "text"),
+    "RIGHT": (2, 2, _str_method("{0}.str[-{1}:]", "{0}[-{1}:]"), (), "text"),
+    "MID": (3, 3, _mid, (), "text"),
+    "CONCAT": (1, 99, _concat, (), "text"),
+    "CONTAINS": (2, 2, _str_method("{0}.str.contains({1}, regex=False)", "({1} in {0})"), (), "text"),
+    "REPLACE": (3, 3, _str_method("{0}.str.replace({1}, {2}, regex=False)", "{0}.replace({1}, {2})"), (), "text"),
+    "SPLIT": (3, 3, _str_method("{0}.str.split({1}).str[{2} - 1]", "{0}.split({1})[{2} - 1]"), (), "text"),
+    "TEXT": (1, 1, _text, (), "text"),
+    # dates
+    "DATE": (3, 3, _date, (), "date"),
+    "YEAR": (1, 1, _datepart("year"), (), "date"),
+    "MONTH": (1, 1, _datepart("month"), (), "date"),
+    "DAY": (1, 1, _datepart("day"), (), "date"),
+    "WEEKDAY": (1, 1, _datepart("weekday", " + 1"), (), "date"),
+    "TODAY": (0, 0, _today, (), "date"),
+    "DATEDIFF": (2, 2, _datediff, (), "date"),
+    "EOMONTH": (1, 1, _eomonth, (), "date"),
+    # aggregates
+    **{k: (1, 99 if k in ("MIN", "MAX") else 1, _agg(k), ("by",), "aggregate") for k in _AGG},
+    "COUNTA": (1, 1, _counta, ("by",), "aggregate"),
+    "QUANTILE": (2, 2, _quantile, ("by",), "aggregate"),
+    "SUMIF": (2, 2, _aggif("sum"), (), "aggregate"),
+    "COUNTIF": (1, 2, _aggif("count"), (), "aggregate"),
+    "MEANIF": (2, 2, _aggif("mean"), (), "aggregate"),
+    # window
+    "RANK": (1, 1, _window("RANK"), ("by",), "window"),
+    "CUMSUM": (1, 1, _window("CUMSUM"), ("by",), "window"),
+    "LAG": (1, 2, _window("LAG"), ("by",), "window"),
+    "LEAD": (1, 2, _window("LEAD"), ("by",), "window"),
+    "ROWNUM": (0, 0, _window("ROWNUM"), ("by",), "window"),
+    # lookup
+    "LOOKUP": (3, 3, _lookup, (), "lookup"),
+}
+
+FUNCTION_NAMES = frozenset(FUNCTIONS)
+
+
+_SAFE_BUILTINS = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
+                  for k in ("len", "str", "round", "min", "max", "int", "float", "abs", "bool")}
+
+
+def evaluate(code: str, ns: dict) -> Any:
+    env = {"__builtins__": _SAFE_BUILTINS, "pd": pd, "np": np}
+    env.update(ns)
+    return eval(code, env)  # noqa: S307 - code comes from our own compiler
