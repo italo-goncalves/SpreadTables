@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+dist/
+target/
+app/src-tauri/gen/
+*.spreadtables.tmp
+.DS_Store

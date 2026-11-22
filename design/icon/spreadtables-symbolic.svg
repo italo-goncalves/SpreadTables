@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="currentColor">
+  <title>SpreadTables</title>
+  <path d="M206,160 C262,160 250,226 310,226" fill="none" stroke="currentColor" stroke-width="30" stroke-linecap="round"/>
+  <path d="M206,352 C262,352 250,286 310,286" fill="none" stroke="currentColor" stroke-width="30" stroke-linecap="round"/>
+  <path d="M64,140 V124 Q64,104 84,104 H194 Q214,104 214,124 V140 Z"/>
+  <path d="M64,154 H214 V196 Q214,216 194,216 H84 Q64,216 64,196 Z"/>
+  <path d="M64,332 V316 Q64,296 84,296 H194 Q214,296 214,316 V332 Z"/>
+  <path d="M64,346 H214 V388 Q214,408 194,408 H84 Q64,408 64,388 Z"/>
+  <path d="M300,208 V186 Q300,164 322,164 H430 Q452,164 452,186 V208 Z"/>
+  <path d="M300,222 H452 V326 Q452,348 430,348 H322 Q300,348 300,326 Z"/>
+</svg>

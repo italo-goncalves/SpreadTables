@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>SpreadTables</title>
+  <rect width="512" height="512" rx="112" fill="#15171a"/>
+  <path d="M206,160 C262,160 250,226 310,226" fill="none" stroke="#ff9a3d" stroke-width="16" stroke-linecap="round"/>
+  <path d="M206,352 C262,352 250,286 310,286" fill="none" stroke="#ff9a3d" stroke-width="16" stroke-linecap="round"/>
+  <path d="M64,134 V124 Q64,104 84,104 H194 Q214,104 214,124 V134 Z" fill="#1d8f5c"/>
+  <path d="M64,134 H214 V196 Q214,216 194,216 H84 Q64,216 64,196 Z" fill="#3ccf8a"/>
+  <line x1="64" y1="161.3" x2="214" y2="161.3" stroke="#15171a" stroke-width="7" stroke-opacity=".45"/>
+  <line x1="64" y1="188.7" x2="214" y2="188.7" stroke="#15171a" stroke-width="7" stroke-opacity=".45"/>
+  <line x1="127.0" y1="134" x2="127.0" y2="216" stroke="#15171a" stroke-width="7" stroke-opacity=".45"/>
+  <path d="M64,326 V316 Q64,296 84,296 H194 Q214,296 214,316 V326 Z" fill="#1d8f5c"/>
+  <path d="M64,326 H214 V388 Q214,408 194,408 H84 Q64,408 64,388 Z" fill="#3ccf8a"/>
+  <line x1="64" y1="353.3" x2="214" y2="353.3" stroke="#15171a" stroke-width="7" stroke-opacity=".45"/>
+  <line x1="64" y1="380.7" x2="214" y2="380.7" stroke="#15171a" stroke-width="7" stroke-opacity=".45"/>
+  <line x1="127.0" y1="326" x2="127.0" y2="408" stroke="#15171a" stroke-width="7" stroke-opacity=".45"/>
+  <path d="M300,202 V186 Q300,164 322,164 H430 Q452,164 452,186 V202 Z" fill="#ff9a3d"/>
+  <path d="M300,202 H452 V326 Q452,348 430,348 H322 Q300,348 300,326 Z" fill="#3ccf8a"/>
+  <line x1="300" y1="238.5" x2="452" y2="238.5" stroke="#15171a" stroke-width="7" stroke-opacity=".45"/>
+  <line x1="300" y1="275.0" x2="452" y2="275.0" stroke="#15171a" stroke-width="7" stroke-opacity=".45"/>
+  <line x1="300" y1="311.5" x2="452" y2="311.5" stroke="#15171a" stroke-width="7" stroke-opacity=".45"/>
+  <line x1="363.8" y1="202" x2="363.8" y2="348" stroke="#15171a" stroke-width="7" stroke-opacity=".45"/>
+</svg>
