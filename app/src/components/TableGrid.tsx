@@ -31,6 +31,7 @@ interface Cache {
   key: string;
   blocks: Map<number, Row[]>;
   pending: Set<number>;
+  stale?: Map<number, Row[]>; // rows of the previous version, shown until the new ones arrive
 }
 
 const caches = new Map<string, Cache>();
@@ -73,7 +74,7 @@ function getCache(m: TableMeta): Cache {
   let c = caches.get(m.id);
   if (!c || c.key !== key) {
     // keep stale rows visible until the new ones arrive (no flicker)
-    c = { key, blocks: new Map(), pending: new Set() };
+    c = { key, blocks: new Map(), pending: new Set(), stale: c ? new Map([...(c.stale ?? []), ...c.blocks]) : undefined };
     caches.set(m.id, c);
   }
   return c;
@@ -81,7 +82,8 @@ function getCache(m: TableMeta): Cache {
 
 export function rowAt(cardId: string, r: number): Row | undefined {
   const c = caches.get(cardId);
-  return c?.blocks.get(Math.floor(r / BLOCK))?.[r % BLOCK];
+  const b = Math.floor(r / BLOCK);
+  return (c?.blocks.get(b) ?? c?.stale?.get(b))?.[r % BLOCK];
 }
 
 function readTheme(): Partial<Theme> {

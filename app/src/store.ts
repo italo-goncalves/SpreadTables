@@ -131,6 +131,17 @@ export function tables(): TableMeta[] {
   return useStore.getState().board.cards.filter((c): c is TableMeta => c.kind === "table");
 }
 
+export function setTheme(t: "dark" | "light") {
+  // set the attribute first: grids and plots read the CSS variables while re-rendering
+  document.documentElement.dataset.theme = t;
+  try {
+    localStorage.setItem("st-theme", t);
+  } catch {
+    /* ignore */
+  }
+  useStore.setState({ theme: t });
+}
+
 export async function undo() {
   await call("undo");
 }

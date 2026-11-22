@@ -65,6 +65,7 @@ export function Board() {
   const theme = useStore((s) => s.theme);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const rf = useReactFlow();
+  if (import.meta.env.DEV) (window as any).__st = { rf, useStore };
 
   // sync nodes from the kernel's board, keeping local positions while dragging
   useEffect(() => {
@@ -95,6 +96,7 @@ export function Board() {
         source: e.from,
         target: e.to,
         type: "lineage",
+        zIndex: -1,
         data: { label: e.label, kind: e.kind },
         markerEnd: { type: "arrowclosed" as any, color: "var(--st-orange)", width: 14, height: 14 },
       })),

@@ -16,7 +16,7 @@ import {
   summaryStats,
 } from "../actions";
 import { isTauri } from "../kernel/client";
-import { card as getCard, cmd, redo, S, tables, undo, useStore } from "../store";
+import { card as getCard, cmd, redo, S, setTheme, tables, undo, useStore } from "../store";
 import type { TableMeta } from "../types";
 import { I } from "./icons";
 
@@ -73,15 +73,7 @@ export function TopBar() {
       <button
         className="btn icon"
         title={theme === "dark" ? "Light theme" : "Dark theme"}
-        onClick={() => {
-          const t = theme === "dark" ? "light" : "dark";
-          try {
-            localStorage.setItem("st-theme", t);
-          } catch {
-            /* ignore */
-          }
-          useStore.setState({ theme: t });
-        }}
+        onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
       >
         {theme === "dark" ? <I.sun /> : <I.moon />}
       </button>
@@ -216,7 +208,7 @@ function paletteItems(): PaletteItem[] {
     { group: "Board", label: "Fit board in view", kbd: "Shift F", run: () => window.dispatchEvent(new Event("st-fit")) },
     { group: "Board", label: "Undo", kbd: "Ctrl Z", run: () => undo() },
     { group: "Board", label: "Redo", kbd: "Ctrl Y", run: () => redo() },
-    { group: "Board", label: "Toggle light / dark theme", run: () => useStore.setState({ theme: s.theme === "dark" ? "light" : "dark" }) },
+    { group: "Board", label: "Toggle light / dark theme", run: () => setTheme(s.theme === "dark" ? "light" : "dark") },
     { group: "Kernel", label: "Python console", run: () => useStore.setState({ dialog: { kind: "console" } }) },
     ...(isTauri ? [{ group: "Kernel", label: "Restart kernel (unsaved work is lost)", run: () => restartKernel() }] : []),
   ];

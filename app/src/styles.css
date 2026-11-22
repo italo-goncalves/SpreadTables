@@ -287,3 +287,8 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--st-line-strong); border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* Glide's in-cell editor (rendered into #portal) */
+.gdg-overlay-editor, .gdg-growing-entry textarea { font-family: Inter, system-ui, sans-serif; }
+#portal .gdg-style { background: var(--st-raised); border: 1px solid var(--st-green); box-shadow: var(--st-shadow-pop); border-radius: 4px; }
+#portal textarea, #portal input { user-select: text; }
