@@ -1,6 +1,6 @@
 [package]
 name = "spreadtables"
-version = "0.1.0"
+version = "0.1.1"
 description = "A board of editable pandas tables and plots"
 edition = "2021"
 license = "MIT"
