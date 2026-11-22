@@ -90,6 +90,25 @@ spec, the spec is not yet updated; this file is the record.
   `kernel/.venv` (development); `<app data>/env`, created with **uv** on first run from the
   bundled `pyproject.toml`. uv is not bundled; it must be on `PATH` or in `~/.local/bin`.
 
+## Measured performance
+
+Browser build, kernel over WebSocket, on this machine (8 cores), with a generated
+5,000,000-row × 5-column CSV (152 MB):
+
+| Operation | Time |
+|---|---|
+| Import (pyarrow CSV reader) | 0.3–0.6 s |
+| First viewport (200 rows) | 43 ms |
+| First viewport after sorting by a number column | 0.95–1.7 s (sort computed once, then cached) |
+| Viewport deep in the sorted table | 30 ms |
+| Cell edit (command round trip) | 8–12 ms |
+| Sorted viewport after an edit outside the sort column | 11 ms (order kept) |
+| Add a formula column over 5M rows | 48 ms |
+| Group-by over 5M rows (recomputed live after each edit) | about 1 s |
+
+The view order is recomputed only when an edit touches a sort or filter column, or rows
+are added or removed.
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.

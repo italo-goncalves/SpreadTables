@@ -120,6 +120,7 @@ fn spawn_kernel(app: &AppHandle, shared: &Shared) -> Result<(), String> {
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(|e| format!("Could not start {}: {e}", env.python.display()))?;
+    eprintln!("kernel: started {} (PYTHONPATH={})", env.python.display(), env.kernel_dir.display());
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     {

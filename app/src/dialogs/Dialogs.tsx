@@ -217,7 +217,13 @@ export function ReshapeDialog({ op, cardId, edit }: { op: string; cardId: string
   const [valueName, setValueName] = useState<string>(r("value_name", "value"));
   const [keys, setKeys] = useState<string[]>(r("keys", []));
   const [aggs, setAggs] = useState<{ col: string; fn: string; name?: string }[]>(r("aggs", []));
-  const [right, setRight] = useState<string | null>(existing?.inputs?.[1] ?? tables().find((t) => t.id !== cardId)?.id ?? null);
+  const [right, setRight] = useState<string | null>(() => {
+    if (existing?.inputs?.[1]) return existing.inputs[1];
+    const others = tables().filter((t) => t.id !== cardId);
+    const names = new Set((meta?.columns ?? []).map((c) => c.name.toLowerCase()));
+    // prefer a table that shares a column name (a likely key)
+    return (others.find((t) => t.columns.some((c) => names.has(c.name.toLowerCase()))) ?? others[0])?.id ?? null;
+  });
   const [on, setOn] = useState<[string, string][]>(r("on", []));
   const [how, setHow] = useState<string>(r("how", "inner"));
   const [stack, setStack] = useState<string[]>(existing?.inputs ?? [cardId]);

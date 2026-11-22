@@ -81,6 +81,8 @@ class TableCard(Card):
         self.recipe_code: list[str] = []
         self.helpers_used: set[str] = set()
         self._pos_cache: tuple | None = None
+        self._mask_cache: tuple | None = None
+        self._touched: set | None = set()
         self.fmt_cache: dict = {}
         self.summary_cache: tuple | None = None
 
@@ -371,6 +373,10 @@ class Board:
     def mark_dirty(self, cid: str) -> None:
         self.dirty.add(cid)
         self.dirty |= self.dependents(cid)
+        for d in {cid} | self.dependents(cid):
+            c = self.cards.get(d)
+            if isinstance(c, TableCard):
+                c._touched = None   # unknown change: the view order must be recomputed
 
     # ---- recompute --------------------------------------------------------------------
 
@@ -519,7 +525,7 @@ class Board:
         if kind == "card":
             c.version += 1
             if isinstance(c, TableCard):
-                c._pos_cache = None
+                self._carry_view_cache(c)
                 c.fmt_cache = {}
                 c.summary_cache = None
             self.dirty.discard(cid)
@@ -539,6 +545,24 @@ class Board:
         except Exception as e:  # noqa: BLE001 - surface pandas errors on the card
             if kind == "b":
                 c.error, c.df = f"{type(e).__name__}: {e}", None
+
+    def _carry_view_cache(self, c: TableCard) -> None:
+        """Keep the sort order and filter mask when only cell values outside every sort and
+        filter column changed (rows are the same): re-sorting millions of rows after each
+        edit would make typing slow."""
+        touched = getattr(c, "_touched", None)
+        c._touched = set()
+        keys = {k for k, _ in c.view.get("sort", [])} | set(c.view.get("filters", {}))
+        formula_cols = {f["col"] for f in c.formulas}
+        old_pos, old_mask = c._pos_cache, getattr(c, "_mask_cache", None)
+        c._pos_cache = None
+        if touched is None or c.df is None or keys & (touched | formula_cols):
+            c._mask_cache = None
+            return
+        if old_pos is not None:
+            c._pos_cache = ((c.version, old_pos[0][1]), old_pos[1])
+        if old_mask is not None:
+            c._mask_cache = ((c.version, old_mask[0][1]), old_mask[1], old_mask[2])
 
     def _compute_base(self, c: Card) -> None:
         if not isinstance(c, TableCard):
@@ -918,7 +942,10 @@ class Board:
         c.edited = E.apply(c.edited, cols, e)
         c.edits.append(e)
         c.edited_log = [x["n"] for x in c.edits]
+        prev = getattr(c, "_touched", set()) if c.id in self.dirty or getattr(c, "_touched", None) is not None else set()
         self.mark_dirty(c.id)
+        if e["op"] in ("at", "loc") and prev is not None:
+            c._touched = prev | set(e["cols"] if e["op"] == "loc" else [e["col"]])
 
     def _check_plain_cols(self, c: TableCard, cols: list[str]) -> None:
         for cid in cols:
@@ -1110,13 +1137,38 @@ class Board:
         c._pos_cache = None
         return {}
 
+    def _view_mask(self, c: TableCard):
+        """(filter mask or None, number of rows shown), cached per version and filters."""
+        filters = {k: v for k, v in c.view.get("filters", {}).items() if k in c.cols.ids()}
+        key = (c.version, json.dumps(filters, sort_keys=True, default=str))
+        cache = getattr(c, "_mask_cache", None)
+        if cache and cache[0] == key:
+            return cache[1], cache[2]
+        mask, _ = R.filter_mask(c.df, filters, c.cols.name)
+        n = len(c.df) if mask is None else int(mask.sum())
+        c._mask_cache = (key, mask, n)
+        return mask, n
+
+    def view_count(self, c: TableCard) -> int:
+        return self._view_mask(c)[1]
+
     def view_positions(self, c: TableCard) -> np.ndarray | None:
-        key = (c.version, json.dumps([c.view.get("sort"), c.view.get("filters")], sort_keys=True, default=str))
+        """Row positions as shown (filtered, then sorted); None means all rows in order."""
+        sort = [[k, a] for k, a in c.view.get("sort", []) if k in c.cols.ids()]
+        mask, _n = self._view_mask(c)
+        key = (c.version, json.dumps([sort, c.view.get("filters")], sort_keys=True, default=str))
         if c._pos_cache and c._pos_cache[0] == key:
             return c._pos_cache[1]
-        valid_sort = [[k, a] for k, a in c.view.get("sort", []) if k in c.cols.ids()]
-        valid_filters = {k: v for k, v in c.view.get("filters", {}).items() if k in c.cols.ids()}
-        pos = R.view_positions(c.df, {"sort": valid_sort, "filters": valid_filters}, c.cols.name)
+        if mask is None and not sort:
+            pos = None
+        else:
+            pos = np.arange(len(c.df)) if mask is None else np.flatnonzero(mask)
+            if sort:
+                by = [c.cols.name(k) for k, _ in sort]
+                sub = c.df.iloc[pos][by]
+                sub.index = pos
+                pos = sub.sort_values(by, ascending=[bool(a) for _, a in sort], kind="stable",
+                                      na_position="last").index.to_numpy()
         c._pos_cache = (key, pos)
         return pos
 
@@ -1382,11 +1434,10 @@ class Board:
                                      "formula": f.get("text") if f else None,
                                      "formula_error": f.get("error") if f else None,
                                      "width": c.view.get("widths", {}).get(i)})
-                pos = self.view_positions(c) if c.df is not None else None
                 d.update(origin={k: v for k, v in c.origin.items() if k != "detached_from"},
                          derived=c.derived, frozen=c.frozen,
                          nrows=0 if c.df is None else len(c.df),
-                         nview=(0 if c.df is None else len(c.df)) if pos is None else len(pos),
+                         nview=0 if c.df is None else self.view_count(c),
                          columns=cols, view={k: v for k, v in c.view.items()},
                          edits=len(c.edits), import_changes=c.import_changes,
                          uses=({k: sorted(v) for k, v in R.input_columns_used(c.origin["recipe"]).items()}

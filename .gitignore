@@ -8,3 +8,4 @@ target/
 app/src-tauri/gen/
 *.spreadtables.tmp
 .DS_Store
+*.egg-info/

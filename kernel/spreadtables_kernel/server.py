@@ -164,6 +164,7 @@ class Kernel:
 
     # ---- methods ---------------------------------------------------------------------------
     def m_hello(self):
+        print(f"spreadtables kernel {VERSION}: interface connected", file=sys.stderr, flush=True)
         return {"version": VERSION, "keywords": sorted(N.KEYWORDS),
                 "functions": {k: {"category": v[4], "min": v[0], "max": v[1], "kw": list(v[3])}
                               for k, v in formula.FUNCTIONS.items()},

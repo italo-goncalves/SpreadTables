@@ -367,3 +367,18 @@ def test_big_table_viewport_speed():
     t3 = time.perf_counter()
     b.recompute()
     assert time.perf_counter() - t3 < 1.0
+
+
+def test_view_order_survives_unrelated_edits(board, mpg):
+    k_mpg, k_w = col(board, mpg, "mpg"), col(board, mpg, "weight")
+    board.command("sort", {"card": mpg, "keys": [[k_w, True]]})
+    c = board.cards[mpg]
+    pos = board.view_positions(c)
+    board.command("edit_cell", {"card": mpg, "row": int(c.df.index[pos[0]]), "col": k_mpg, "text": "1"})
+    board.recompute()
+    assert board.view_positions(c) is pos          # reused, not re-sorted
+    # an edit to the sort column re-sorts
+    board.command("edit_cell", {"card": mpg, "row": int(c.df.index[pos[0]]), "col": k_w, "text": "99999"})
+    board.recompute()
+    pos2 = board.view_positions(c)
+    assert pos2 is not pos and c.df["weight"].iloc[pos2[-1]] == 99999

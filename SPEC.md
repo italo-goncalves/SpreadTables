@@ -4,6 +4,8 @@ Status: draft for review, 2026-11-22 (revision 2: decisions on brand, framework,
 formula keywords and naming). This document builds on [BACKGROUND.md](BACKGROUND.md) and
 answers its open questions.
 
+The prototype is built (2026-11-22); where it differs from this spec, see [NOTES.md](NOTES.md).
+
 SpreadTables is an independent application. It borrows some design ideas from the ArtCraft
 suite (section 10), but it is not part of that suite and does not use its name or branding.
 
