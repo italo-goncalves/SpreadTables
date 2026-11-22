@@ -382,3 +382,26 @@ def test_view_order_survives_unrelated_edits(board, mpg):
     board.recompute()
     pos2 = board.view_positions(c)
     assert pos2 is not pos and c.df["weight"].iloc[pos2[-1]] == 99999
+
+
+def test_arrange_is_one_undo_step(board, mpg, iris):
+    board.command("arrange", {"positions": {mpg: [500, 600], iris: [10, 20]}})
+    assert (board.cards[mpg].x, board.cards[iris].y) == (500, 20)
+    board.undo()
+    assert (board.cards[mpg].x, board.cards[mpg].y) != (500, 600)
+
+
+def test_viewport_digits(board, mpg):
+    import io as _io
+    board.command("add_formula_column", {"card": mpg, "name": "r", "text": "=[mpg] / 3"})
+    k = col(board, mpg, "r")
+    for digits, want in ((3, "6"), (6, "6"), (8, "6")):
+        _m, buf = analysis.viewport(board, mpg, 0, 2, [k], digits)
+        t = pa.ipc.open_stream(_io.BytesIO(buf)).read_all()
+        assert t.column(k).to_pylist()[0] == want   # 18 / 3 is whole
+    _m, buf = analysis.viewport(board, mpg, 1, 2, [k], 3)
+    assert pa.ipc.open_stream(_io.BytesIO(buf)).read_all().column(k).to_pylist()[0] == "5"
+    _m, buf = analysis.viewport(board, mpg, 2, 3, [k], 3)
+    assert pa.ipc.open_stream(_io.BytesIO(buf)).read_all().column(k).to_pylist()[0] == "6"
+    _m, buf = analysis.viewport(board, mpg, 4, 5, [k], 8)
+    assert pa.ipc.open_stream(_io.BytesIO(buf)).read_all().column(k).to_pylist()[0] == "5.6666667"

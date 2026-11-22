@@ -12,7 +12,9 @@ import {
   useReactFlow,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import { layoutBoard } from "../layout";
+import { usePrefs } from "../prefs";
 import { importFile, newCalc, newTable, openBoard } from "../actions";
 import { cmd, useStore } from "../store";
 import { CalcNode, PlotNode, TableNode } from "./Cards";
@@ -47,6 +49,8 @@ function LineageEdge(p: EdgeProps) {
 }
 
 const edgeTypes = { lineage: LineageEdge };
+export const MIN_ZOOM = 0.1;
+export const MAX_ZOOM = 1.6;
 
 /** Fit every card, using the positions and sizes the kernel knows (cards off screen are not measured). */
 function fitAll(rf: ReturnType<typeof useReactFlow>) {
@@ -65,6 +69,8 @@ export function Board() {
   const theme = useStore((s) => s.theme);
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const rf = useReactFlow();
+  const minimap = usePrefs((p) => p.minimap);
+  const snap = usePrefs((p) => p.snapToGrid);
   if (import.meta.env.DEV) (window as any).__st = { rf, useStore };
 
   // sync nodes from the kernel's board, keeping local positions while dragging
@@ -117,6 +123,57 @@ export function Board() {
     return () => clearTimeout(t);
   }, [epoch]);
 
+  // Zoom is for the board only: Ctrl/⌘ + wheel or a touchpad pinch anywhere over the board
+  // (cards included) zooms around the pointer, and the page itself never zooms.
+  const wrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const el = wrap.current;
+      if (!el || !el.contains(e.target as globalThis.Node)) return;
+      const r = el.getBoundingClientRect();
+      const vp = rf.getViewport();
+      const speed = usePrefs.getState().zoomSpeed;
+      const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
+      const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, vp.zoom * Math.exp(-e.deltaY * unit * 0.0025 * speed)));
+      const px = e.clientX - r.left,
+        py = e.clientY - r.top;
+      rf.setViewport({ x: px - ((px - vp.x) * z) / vp.zoom, y: py - ((py - vp.y) * z) / vp.zoom, zoom: z });
+    };
+    window.addEventListener("wheel", onWheel, { passive: false, capture: true });
+    const onZoomKey = (e: Event) => {
+      const what = (e as CustomEvent).detail as "in" | "out" | "reset";
+      const el = wrap.current;
+      if (!el) return;
+      const vp = rf.getViewport();
+      const z = what === "reset" ? 1 : Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, vp.zoom * (what === "in" ? 1.2 : 1 / 1.2)));
+      const px = el.clientWidth / 2,
+        py = el.clientHeight / 2;
+      rf.setViewport({ x: px - ((px - vp.x) * z) / vp.zoom, y: py - ((py - vp.y) * z) / vp.zoom, zoom: z }, { duration: 120 });
+    };
+    window.addEventListener("st-zoom", onZoomKey);
+    return () => {
+      window.removeEventListener("wheel", onWheel, { capture: true } as any);
+      window.removeEventListener("st-zoom", onZoomKey);
+    };
+  }, [rf]);
+
+  // automatic layout
+  useEffect(() => {
+    const arrange = async () => {
+      const b = useStore.getState().board;
+      const { positions } = layoutBoard(
+        b.cards.map((c) => ({ id: c.id, w: c.w, h: c.h })),
+        b.edges.map((e) => ({ from: e.from, to: e.to })),
+      );
+      const r = await cmd("arrange", { positions: Object.fromEntries(Object.entries(positions).map(([id, p]) => [id, [p.x, p.y]])) });
+      if (r) setTimeout(() => fitAll(rf), 60);
+    };
+    window.addEventListener("st-arrange", arrange);
+    return () => window.removeEventListener("st-arrange", arrange);
+  }, [rf]);
+
   // focus a newly selected card if it is off screen
   const selected = useStore((s) => s.selected);
   useEffect(() => {
@@ -133,7 +190,7 @@ export function Board() {
   }, [selected]);
 
   return (
-    <div className="board-wrap">
+    <div className="board-wrap" ref={wrap}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -142,13 +199,16 @@ export function Board() {
         onNodesChange={onNodesChange}
         onNodeDragStop={(_, n) => cmd("move_card", { card: n.id, x: Math.round(n.position.x), y: Math.round(n.position.y) })}
         onPaneClick={() => useStore.setState({ selected: null, selectedCol: null })}
-        minZoom={0.1}
-        maxZoom={1.6}
+        minZoom={MIN_ZOOM}
+        maxZoom={MAX_ZOOM}
         defaultViewport={{ x: 40, y: 40, zoom: 0.9 }}
         panOnScroll
         panOnScrollSpeed={0.8}
         zoomOnScroll={false}
-        zoomActivationKeyCode={["Control", "Meta"]}
+        zoomOnPinch={false}
+        zoomActivationKeyCode={null}
+        snapToGrid={snap}
+        snapGrid={[24, 24]}
         selectionKeyCode={null}
         deleteKeyCode={null}
         multiSelectionKeyCode={null}
@@ -160,14 +220,14 @@ export function Board() {
       >
         <Background gap={24} size={1.4} />
         <Controls showInteractive={false} position="bottom-left" />
-        <MiniMap
+        {minimap && <MiniMap
           pannable
           zoomable
           position="bottom-right"
           nodeColor={(n) => (n.type === "table" ? (cards.find((c) => c.id === n.id) as any)?.derived ? "var(--st-orange)" : "var(--st-green)" : n.type === "plot" ? "var(--st-orange)" : "var(--st-muted)")}
           maskColor="rgba(0,0,0,0.25)"
           style={{ width: 150, height: 100 }}
-        />
+        />}
       </ReactFlow>
       {cards.length === 0 && (
         <div className="empty-hint">

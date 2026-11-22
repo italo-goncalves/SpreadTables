@@ -1,3 +1,4 @@
+import { useViewport } from "@xyflow/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   countDuplicates,
@@ -16,7 +17,7 @@ import {
   summaryStats,
 } from "../actions";
 import { isTauri } from "../kernel/client";
-import { card as getCard, cmd, redo, S, setTheme, tables, undo, useStore } from "../store";
+import { card as getCard, cmd, redo, S, setTheme, tables, toggleStats, undo, useStore } from "../store";
 import type { TableMeta } from "../types";
 import { I } from "./icons";
 
@@ -64,11 +65,17 @@ export function TopBar() {
       <button className="btn outline" onClick={() => useStore.setState({ paletteOpen: true })} title="Command palette">
         <I.search /> Commands <span className="kbd">Ctrl K</span>
       </button>
+      <button className="btn icon" title="Arrange the board automatically (Shift L)" onClick={() => window.dispatchEvent(new Event("st-arrange"))}>
+        <I.arrange />
+      </button>
       <button className="btn icon" title="Board as pandas code" onClick={() => showScript()}>
         <I.code />
       </button>
       <button className="btn icon" title="Python console" onClick={() => useStore.setState({ dialog: { kind: "console" } })}>
         <I.console />
+      </button>
+      <button className="btn icon" title="Preferences (Ctrl ,)" onClick={() => useStore.setState({ dialog: { kind: "prefs" } })}>
+        <I.gear />
       </button>
       <button
         className="btn icon"
@@ -87,6 +94,7 @@ export function StatusBar() {
   const c = useStore((s) => s.board.cards.find((x) => x.id === s.selected));
   const ms = useStore((s) => s.lastMs);
   const progress = useStore((s) => Object.values(s.progress)[0]);
+  const { zoom } = useViewport();
   const fmt = (n: number) => (Math.abs(n) >= 1e6 || Number.isInteger(n) ? n.toLocaleString() : Number(n.toPrecision(6)).toLocaleString());
   return (
     <footer className="statusbar">
@@ -109,6 +117,9 @@ export function StatusBar() {
           </>
         )}
         {ms !== null && <span>{ms < 1 ? "<1" : Math.round(ms)} ms</span>}
+        <button className="zoom-pct" title="Board zoom — click for 100%" onClick={() => window.dispatchEvent(new CustomEvent("st-zoom", { detail: "reset" }))}>
+          {Math.round(zoom * 100)}%
+        </button>
         <span>{isTauri ? "desktop" : "browser"}</span>
       </div>
     </footer>
@@ -206,6 +217,11 @@ function paletteItems(): PaletteItem[] {
     { group: "Board", label: "New blank table", run: () => newTable() },
     { group: "Board", label: "New calc card", run: () => newCalc() },
     { group: "Board", label: "Fit board in view", kbd: "Shift F", run: () => window.dispatchEvent(new Event("st-fit")) },
+    { group: "Board", label: "Arrange board automatically", kbd: "Shift L", run: () => window.dispatchEvent(new Event("st-arrange")) },
+    { group: "Board", label: "Zoom in", kbd: "Ctrl +", run: () => window.dispatchEvent(new CustomEvent("st-zoom", { detail: "in" })) },
+    { group: "Board", label: "Zoom out", kbd: "Ctrl −", run: () => window.dispatchEvent(new CustomEvent("st-zoom", { detail: "out" })) },
+    { group: "Board", label: "Zoom to 100%", kbd: "Ctrl 0", run: () => window.dispatchEvent(new CustomEvent("st-zoom", { detail: "reset" })) },
+    { group: "App", label: "Preferences…", kbd: "Ctrl ,", run: () => useStore.setState({ dialog: { kind: "prefs" } }) },
     { group: "Board", label: "Undo", kbd: "Ctrl Z", run: () => undo() },
     { group: "Board", label: "Redo", kbd: "Ctrl Y", run: () => redo() },
     { group: "Board", label: "Toggle light / dark theme", run: () => setTheme(s.theme === "dark" ? "light" : "dark") },
@@ -229,7 +245,7 @@ function paletteItems(): PaletteItem[] {
       { group: g, label: "Add formula column…", run: () => useStore.setState({ dialog: { kind: "formula", card: t.id } }) },
       { group: g, label: "Add conditional format…", run: () => useStore.setState({ dialog: { kind: "format", card: t.id } }) },
       { group: g, label: "Plot", run: () => newPlot(t.id) },
-      { group: g, label: "Toggle column statistics", run: () => useStore.setState((st) => ({ showStats: { ...st.showStats, [t.id]: !st.showStats[t.id] } })) },
+      { group: g, label: "Toggle column statistics", run: () => toggleStats(t.id) },
       { group: g, label: "Clear sort", run: () => cmd("clear_sort", { card: t.id }) },
       { group: g, label: "Clear all filters", run: () => cmd("clear_filter", { card: t.id }) },
       { group: g, label: "Current view as new table", run: () => cmd("apply_view_as_table", { card: t.id }) },

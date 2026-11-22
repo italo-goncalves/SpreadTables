@@ -188,8 +188,8 @@ class Kernel:
     def m_redo(self):
         return {"label": self.board.redo()}, [], True
 
-    def m_fetch_viewport(self, card: str, r0: int, r1: int, cols: list[str] | None = None):
-        meta, buf = analysis.viewport(self.board, card, r0, r1, cols)
+    def m_fetch_viewport(self, card: str, r0: int, r1: int, cols: list[str] | None = None, digits: int = 6):
+        meta, buf = analysis.viewport(self.board, card, r0, r1, cols, digits)
         return meta, [buf], False
 
     def m_column_summary(self, card: str):

@@ -331,3 +331,25 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .fb-msg { padding: 24px; text-align: center; }
 .fb-msg.err { color: var(--st-danger); }
 .fb-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--st-muted); cursor: pointer; }
+
+/* ---- card resizing: every edge and corner, handles shown on hover ---- */
+.react-flow__resize-control.handle.st-resize-handle { width: 9px; height: 9px; border-radius: 2px; background: var(--st-surface); border: 1.5px solid var(--st-green); opacity: 0; transition: opacity 0.12s; }
+.react-flow__node:hover .react-flow__resize-control.handle.st-resize-handle, .react-flow__node.selected .react-flow__resize-control.handle.st-resize-handle { opacity: 1; }
+.react-flow__node-plot .react-flow__resize-control.handle.st-resize-handle { border-color: var(--st-orange); }
+.react-flow__resize-control.line.st-resize-line { border-color: transparent; }
+.react-flow__resize-control.line.st-resize-line.left, .react-flow__resize-control.line.st-resize-line.right { border-left-width: 6px; }
+.react-flow__resize-control.line.st-resize-line.top, .react-flow__resize-control.line.st-resize-line.bottom { border-top-width: 6px; }
+.card-grip { position: absolute; right: 2px; bottom: 2px; width: 10px; height: 10px; pointer-events: none; z-index: 6; opacity: 0.55;
+  background: linear-gradient(135deg, transparent 50%, var(--st-faint) 50%, var(--st-faint) 60%, transparent 60%, transparent 72%, var(--st-faint) 72%, var(--st-faint) 82%, transparent 82%); }
+
+/* ---- preferences ---- */
+.pref-sec { font-size: 11px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase; color: var(--st-muted); margin: 14px 0 4px; }
+.pref-sec:first-child { margin-top: 0; }
+.pref-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--st-line); }
+.pref-ctl { display: flex; align-items: center; gap: 10px; flex: none; }
+.pref-ctl input[type="range"] { width: 170px; accent-color: var(--st-green); }
+.pref-ctl input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--st-green); }
+.pref-val { width: 52px; text-align: right; color: var(--st-text); }
+.zoom-pct { border: none; background: none; color: var(--st-muted); cursor: pointer; padding: 0 4px; font: inherit; }
+.zoom-pct:hover { color: var(--st-text); }
+.react-flow__node .react-flow__resize-control { z-index: 20; }

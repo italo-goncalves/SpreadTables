@@ -1,7 +1,8 @@
 import { ReactNode, useEffect, useMemo, useState } from "react";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
-import { call, card as getCard, cmd, reportError, tables, toast, useStore } from "../store";
+import { usePrefs } from "../prefs";
+import { call, card as getCard, cmd, reportError, setTheme, tables, toast, useStore } from "../store";
 import type { FilterSpec, TableMeta } from "../types";
 import { I } from "../components/icons";
 import { saveScript } from "../actions";
@@ -967,6 +968,81 @@ export function ConsoleDialog() {
   );
 }
 
+function Slider({ label, value, min, max, step, unit, onChange, hint }: { label: string; value: number; min: number; max: number; step: number; unit?: string; onChange: (v: number) => void; hint?: string }) {
+  return (
+    <div className="pref-row">
+      <div>
+        <div>{label}</div>
+        {hint && <div className="muted small">{hint}</div>}
+      </div>
+      <div className="pref-ctl">
+        <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+        <span className="num pref-val">
+          {value}
+          {unit}
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function Toggle({ label, value, onChange, hint }: { label: string; value: boolean; onChange: (v: boolean) => void; hint?: string }) {
+  return (
+    <label className="pref-row" style={{ cursor: "pointer" }}>
+      <div>
+        <div>{label}</div>
+        {hint && <div className="muted small">{hint}</div>}
+      </div>
+      <div className="pref-ctl">
+        <input type="checkbox" checked={value} onChange={(e) => onChange(e.target.checked)} />
+      </div>
+    </label>
+  );
+}
+
+export function PrefsDialog() {
+  const p = usePrefs();
+  const theme = useStore((s) => s.theme);
+  return (
+    <Dialog
+      title="Preferences"
+      foot={
+        <>
+          <button className="btn" style={{ marginRight: "auto" }} onClick={() => p.reset()}>
+            Restore defaults
+          </button>
+          <button className="btn primary" onClick={close}>
+            Done
+          </button>
+        </>
+      }
+    >
+      <div className="pref-sec">Appearance</div>
+      <div className="pref-row">
+        <div>Theme</div>
+        <div className="pref-ctl">
+          <div className="tabs" style={{ width: 180 }}>
+            {(["dark", "light"] as const).map((t) => (
+              <button key={t} className={theme === t ? "on" : ""} onClick={() => setTheme(t)}>
+                {t}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <Slider label="Table font size" hint="Cells and column headers; rows grow with it." value={p.tableFont} min={10} max={20} step={0.5} unit=" px" onChange={(v) => p.setPref("tableFont", v)} />
+      <Slider label="Side panel font size" hint="The inspector on the right." value={p.panelFont} min={11} max={18} step={0.5} unit=" px" onChange={(v) => p.setPref("panelFont", v)} />
+      <div className="pref-sec">Tables</div>
+      <Slider label="Significant digits" hint="How decimals are shown; the data keeps full precision." value={p.digits} min={3} max={12} step={1} onChange={(v) => p.setPref("digits", v)} />
+      <Toggle label="Column statistics on new tables" hint="Histograms and counts in the headers." value={p.statsByDefault} onChange={(v) => p.setPref("statsByDefault", v)} />
+      <div className="pref-sec">Board</div>
+      <Toggle label="Show the minimap" value={p.minimap} onChange={(v) => p.setPref("minimap", v)} />
+      <Toggle label="Snap cards to the grid" hint="When moving or resizing cards." value={p.snapToGrid} onChange={(v) => p.setPref("snapToGrid", v)} />
+      <Slider label="Zoom speed" hint="Ctrl + wheel or pinch zooms the board only." value={p.zoomSpeed} min={0.5} max={2} step={0.1} unit="×" onChange={(v) => p.setPref("zoomSpeed", v)} />
+    </Dialog>
+  );
+}
+
 export function Dialogs() {
   const d = useStore((s) => s.dialog);
   if (!d) return null;
@@ -991,6 +1067,8 @@ export function Dialogs() {
       return <PromptDialog {...d} />;
     case "console":
       return <ConsoleDialog />;
+    case "prefs":
+      return <PrefsDialog />;
     default:
       return null;
   }

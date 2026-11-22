@@ -19,29 +19,29 @@ from .board import Board, CommandError, TableCard
 # =============================================================================
 
 
-def _fmt_float(v: float) -> str:
+def _fmt_float(v: float, digits: int = 6) -> str:
     if math.isinf(v):
         return "∞" if v > 0 else "−∞"
     if v == 0:
         return "0"
     a = abs(v)
     if a >= 1e15 or a < 1e-6:
-        return f"{v:.6g}"
+        return f"{v:.{digits}g}"
     if v.is_integer():
         return str(int(v))
-    d = min(10, max(0, 5 - math.floor(math.log10(a))))
+    d = min(12, max(0, digits - 1 - math.floor(math.log10(a))))
     s = f"{v:.{d}f}"
     if "." in s:
         s = s.rstrip("0").rstrip(".")
     return s
 
 
-def format_series(s: pd.Series) -> list[str | None]:
+def format_series(s: pd.Series, digits: int = 6) -> list[str | None]:
     kind = E.kind_of(s)
     na = s.isna().to_numpy()
     out: list[str | None]
     if kind == "float":
-        out = [None if m else _fmt_float(float(v)) for v, m in zip(s.to_numpy(dtype="float64", na_value=np.nan), na)]
+        out = [None if m else _fmt_float(float(v), digits) for v, m in zip(s.to_numpy(dtype="float64", na_value=np.nan), na)]
     elif kind == "int":
         out = [None if m else str(int(v)) for v, m in zip(s.to_numpy(dtype="object"), na)]
     elif kind == "bool":
@@ -181,7 +181,8 @@ def apply_formats(board: Board, c: TableCard, pos: np.ndarray, cols: list[str]) 
 # Viewport
 # =============================================================================
 
-def viewport(board: Board, card: str, r0: int, r1: int, cols: list[str] | None = None) -> tuple[dict, bytes]:
+def viewport(board: Board, card: str, r0: int, r1: int, cols: list[str] | None = None,
+             digits: int = 6) -> tuple[dict, bytes]:
     c = board.table(card)
     pos_all = board.view_positions(c)
     n = len(c.df) if pos_all is None else len(pos_all)
@@ -192,7 +193,7 @@ def viewport(board: Board, card: str, r0: int, r1: int, cols: list[str] | None =
     sub = c.df.iloc[pos]
     arrays = {"_row": pa.array(sub.index.to_numpy(dtype="int64"), type=pa.int64())}
     for i in ids:
-        arrays[i] = pa.array(format_series(sub[c.cols.name(i)]), type=pa.string())
+        arrays[i] = pa.array(format_series(sub[c.cols.name(i)], max(1, min(15, int(digits)))), type=pa.string())
     if c.view.get("formats"):
         fm = apply_formats(board, c, pos, ids)
         for i, v in fm.items():

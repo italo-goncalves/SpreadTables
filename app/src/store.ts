@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { kernel, KernelError, KernelState } from "./kernel/client";
+import { usePrefs } from "./prefs";
 import type { BoardMeta, CardMeta, Hello, TableMeta } from "./types";
 
 export type DialogState =
@@ -14,6 +15,7 @@ export type DialogState =
   | { kind: "export"; card?: string }
   | { kind: "confirm"; title: string; body: string; ok: string; onOk: () => void }
   | { kind: "console" }
+  | { kind: "prefs" }
   | null;
 
 export interface Toast {
@@ -129,6 +131,15 @@ export function card(id: string | null | undefined): CardMeta | undefined {
 
 export function tables(): TableMeta[] {
   return useStore.getState().board.cards.filter((c): c is TableMeta => c.kind === "table");
+}
+
+/** Is the column-statistics strip on for a card? (Preference decides for untouched cards.) */
+export function statsOn(showStats: Record<string, boolean>, id: string) {
+  return showStats[id] ?? usePrefs.getState().statsByDefault;
+}
+
+export function toggleStats(id: string) {
+  useStore.setState((s) => ({ showStats: { ...s.showStats, [id]: !statsOn(s.showStats, id) } }));
 }
 
 export function setTheme(t: "dark" | "light") {

@@ -39,6 +39,17 @@ export default function App() {
         useStore.setState((s) => ({ paletteOpen: !s.paletteOpen }));
         return;
       }
+      // zoom keys act on the board, never on the page
+      if (mod && (k === "=" || k === "+" || k === "-" || k === "_" || k === "0")) {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("st-zoom", { detail: k === "0" ? "reset" : k === "-" || k === "_" ? "out" : "in" }));
+        return;
+      }
+      if (mod && k === ",") {
+        e.preventDefault();
+        useStore.setState({ dialog: { kind: "prefs" } });
+        return;
+      }
       if (mod && k === "s") {
         e.preventDefault();
         saveBoard(e.shiftKey);
@@ -63,6 +74,8 @@ export default function App() {
         redo();
       } else if (e.shiftKey && k === "f" && !mod) {
         window.dispatchEvent(new Event("st-fit"));
+      } else if (e.shiftKey && k === "l" && !mod) {
+        window.dispatchEvent(new Event("st-arrange"));
       }
     };
     window.addEventListener("keydown", onKey);

@@ -4,7 +4,8 @@ import embed, { Result } from "vega-embed";
 import { deleteCard, exportTables, newPlot, reshape, summaryStats } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
-import { card as getCard, cmd, MenuItem, useStore } from "../store";
+import { usePrefs } from "../prefs";
+import { card as getCard, cmd, MenuItem, statsOn, toggleStats, useStore } from "../store";
 import type { CalcMeta, CardMeta, PlotMeta, TableMeta } from "../types";
 import { I } from "./icons";
 import { buildSpec } from "./plotspec";
@@ -48,14 +49,18 @@ function Shell({ c, cls, sub, chips, tools, children, menu }: { c: CardMeta; cls
   });
   const progress = useStore((s) => s.progress[c.id]);
   return (
-    <div className={`card ${cls}${selected ? " selected" : ""}${lineage ? " lineage" : ""}`} onMouseDown={() => useStore.getState().selected !== c.id && useStore.setState({ selected: c.id })}>
+    <>
       <NodeResizer
-        isVisible={selected}
+        isVisible
         minWidth={240}
         minHeight={140}
         color="transparent"
-        onResizeEnd={(_, p) => cmd("resize_card", { card: c.id, w: p.width, h: p.height })}
+        handleClassName="st-resize-handle"
+        lineClassName="st-resize-line"
+        onResizeEnd={(_, p) => cmd("arrange_size", { card: c.id, x: Math.round(p.x), y: Math.round(p.y), w: Math.round(p.width), h: Math.round(p.height) })}
       />
+      <div className="card-grip" aria-hidden />
+    <div className={`card ${cls}${selected ? " selected" : ""}${lineage ? " lineage" : ""}`} onMouseDown={() => useStore.getState().selected !== c.id && useStore.setState({ selected: c.id })}>
       <Handle type="target" position={Position.Left} />
       <Handle type="source" position={Position.Right} />
       {(c.dirty || progress) && <div className="shimmer" />}
@@ -80,6 +85,7 @@ function Shell({ c, cls, sub, chips, tools, children, menu }: { c: CardMeta; cls
       </div>
       <div className="card-body">{children}</div>
     </div>
+    </>
   );
 }
 
@@ -107,7 +113,7 @@ export function tableMenu(c: TableMeta): MenuItem[] {
     { label: "Formula column…", onClick: () => useStore.setState({ dialog: { kind: "formula", card: c.id } }) },
     { label: "Conditional format…", onClick: () => useStore.setState({ dialog: { kind: "format", card: c.id } }) },
     { label: "Plot", onClick: () => newPlot(c.id) },
-    { label: st.showStats[c.id] ? "Hide column statistics" : "Show column statistics", onClick: () => useStore.setState((s) => ({ showStats: { ...s.showStats, [c.id]: !s.showStats[c.id] } })) },
+    { label: statsOn(st.showStats, c.id) ? "Hide column statistics" : "Show column statistics", onClick: () => toggleStats(c.id) },
     "-",
     ...(c.derived
       ? ([
@@ -125,7 +131,8 @@ export function tableMenu(c: TableMeta): MenuItem[] {
 
 export const TableNode = memo(({ data }: { data: { id: string } }) => {
   const c = useStore((s) => s.board.cards.find((x) => x.id === data.id)) as TableMeta | undefined;
-  const stats = useStore((s) => !!s.showStats[data.id]);
+  usePrefs((p) => p.statsByDefault);
+  const stats = useStore((s) => statsOn(s.showStats, data.id));
   if (!c) return null;
   const nf = Object.keys(c.view.filters).length;
   const src = c.derived ? c.origin.recipe?.inputs.map((i) => getCard(i)?.name).filter(Boolean).join(", ") : null;
@@ -154,7 +161,7 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
       }
       tools={
         <>
-          <button className={`btn icon${stats ? " flow" : ""}`} title="Column statistics" onClick={() => useStore.setState((s) => ({ showStats: { ...s.showStats, [c.id]: !s.showStats[c.id] } }))}>
+          <button className={`btn icon${stats ? " flow" : ""}`} title="Column statistics" onClick={() => toggleStats(c.id)}>
             <I.stats />
           </button>
           <button className="btn icon" title="Pivot" onClick={() => reshape("pivot", c.id)}>

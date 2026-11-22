@@ -90,6 +90,30 @@ spec, the spec is not yet updated; this file is the record.
   replies to the newest connection, which left a second tab, or a page after a hot
   reload, waiting forever; the empty Open dialog was this bug.)
 
+## Board, layout and preferences (2026-11-22, later)
+
+- **Zoom acts on the board only.** Ctrl/⌘ + wheel and touchpad pinch are caught for the
+  whole window: over the board (cards included) they zoom around the pointer; elsewhere
+  they do nothing, so the interface itself never scales. `Ctrl +`, `Ctrl −`, `Ctrl 0` zoom
+  the board too. The zoom level shows in the status bar (click for 100%).
+- **Arrange** (toolbar, `Shift L`, palette) runs a layered layout of the lineage graph:
+  cycles from formula links are broken, cards are layered by longest path with sources
+  pulled next to their children, long links get dummy nodes, layers are ordered by
+  barycentre sweeps plus adjacent swaps (keeping the ordering with fewest crossings), and
+  cards sit near the average height of their neighbours. Unconnected groups are stacked,
+  lone cards go in a row underneath. It is one undo step. Code: `app/src/layout.ts`.
+- **Resizing** works on every card from any edge or corner; handles appear on hover. A
+  resize is not an undo step, like moving.
+- **Preferences** (`Ctrl ,`, gear icon): theme, table font size (rows and headers scale
+  with it), side-panel font size, significant digits for decimals (applied by the kernel
+  when formatting), column statistics on by default, minimap, snap to grid, zoom speed.
+  Stored in the web view's local storage.
+- **Window icon on GNOME/Wayland.** The shell matches a window to a desktop entry by
+  app id. Tauri now sets the GTK app id to the identifier `org.spreadtables.SpreadTables`,
+  the .deb's desktop entry carries `StartupWMClass=org.spreadtables.SpreadTables`, and for
+  development `app/scripts/dev-desktop-entry.sh` installs a hidden entry in
+  `~/.local/share/applications` pointing at the icon.
+
 ## Environment
 
 - Tested with Python 3.14, pandas 3.1.1, pyarrow 26, IPython 9.18, React 18.3,

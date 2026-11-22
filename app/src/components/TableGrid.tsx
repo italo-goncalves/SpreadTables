@@ -14,7 +14,8 @@ import "@glideapps/glide-data-grid/dist/index.css";
 import { tableFromIPC } from "apache-arrow";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { kernel } from "../kernel/client";
-import { cmd, MenuItem, useStore } from "../store";
+import { gridMetrics, usePrefs } from "../prefs";
+import { cmd, MenuItem, statsOn, useStore } from "../store";
 import type { ColumnMeta, TableMeta } from "../types";
 import { columnMenu, rowMenu } from "./menus";
 
@@ -39,16 +40,17 @@ const caches = new Map<string, Cache>();
 const autoWidths = new Map<string, Record<string, number>>();
 
 function fitWidths(cardId: string, cols: ColumnMeta[], rows: Row[]) {
+  const cw = gridMetrics(usePrefs.getState().tableFont).charW;
   const w = autoWidths.get(cardId) ?? {};
   let changed = false;
   for (const c of cols) {
     if (w[c.id]) continue;
-    let mx = c.name.length * 7.2 + 44;
+    let mx = c.name.length * cw * 1.05 + 44;
     for (const r of rows.slice(0, 120)) {
       const v = r.cells[c.id];
-      if (v) mx = Math.max(mx, v.length * 7 + 18);
+      if (v) mx = Math.max(mx, v.length * cw + 18);
     }
-    w[c.id] = Math.round(Math.min(280, Math.max(64, mx)));
+    w[c.id] = Math.round(Math.min(cw * 40, Math.max(64, mx)));
     changed = true;
   }
   if (changed) autoWidths.set(cardId, { ...w });
@@ -57,7 +59,7 @@ function fitWidths(cardId: string, cols: ColumnMeta[], rows: Row[]) {
 const summaries = new Map<string, { version: number; data: Record<string, any> }>();
 
 export function viewKey(m: TableMeta) {
-  return `${m.epoch}|${m.version}|${JSON.stringify(m.view.sort)}|${JSON.stringify(m.view.filters)}|${JSON.stringify(m.view.formats)}`;
+  return `${m.epoch}|${usePrefs.getState().digits}|${m.version}|${JSON.stringify(m.view.sort)}|${JSON.stringify(m.view.filters)}|${JSON.stringify(m.view.formats)}`;
 }
 
 let lastEpoch = "";
@@ -86,7 +88,7 @@ export function rowAt(cardId: string, r: number): Row | undefined {
   return (c?.blocks.get(b) ?? c?.stale?.get(b))?.[r % BLOCK];
 }
 
-function readTheme(): Partial<Theme> {
+function readTheme(font: number): Partial<Theme> {
   const cs = getComputedStyle(document.documentElement);
   const v = (n: string) => cs.getPropertyValue(n).trim();
   return {
@@ -114,11 +116,11 @@ function readTheme(): Partial<Theme> {
     horizontalBorderColor: v("--st-line"),
     drilldownBorder: v("--st-line"),
     linkColor: v("--st-blue"),
-    headerFontStyle: "600 12px",
-    baseFontStyle: "12.5px",
-    markerFontStyle: "11px",
+    headerFontStyle: `600 ${font - 0.5}px`,
+    baseFontStyle: `${font}px`,
+    markerFontStyle: `${Math.max(9, font - 1.5)}px`,
     fontFamily: 'Inter, "Segoe UI", system-ui, sans-serif',
-    editorFontSize: "12.5px",
+    editorFontSize: `${font}px`,
     cellHorizontalPadding: 8,
     cellVerticalPadding: 3,
     lineHeight: 1.4,
@@ -148,10 +150,18 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
   const [selection, setSelection] = useState<GridSelection>({ columns: CompactSelection.empty(), rows: CompactSelection.empty() });
   const theme = useStore((s) => s.theme);
   const highlight = useStore((s) => s.highlight);
-  const showStats = useStore((s) => !!s.showStats[meta.id]);
+  const font = usePrefs((p) => p.tableFont);
+  const digits = usePrefs((p) => p.digits);
+  usePrefs((p) => p.statsByDefault);
+  const metrics = gridMetrics(font);
+  const showStats = useStore((s) => statsOn(s.showStats, meta.id));
+  useEffect(() => {
+    autoWidths.delete(meta.id); // refit columns to the new font
+    setTick((x) => x + 1);
+  }, [font]);
   const selectedCol = useStore((s) => s.selectedCol);
   const visible = useRef<Rectangle>({ x: 0, y: 0, width: 10, height: 40 });
-  const gridTheme = useMemo(readTheme, [theme]);
+  const gridTheme = useMemo(() => readTheme(font), [theme, font]);
   const cols = meta.columns;
   const editable = !meta.derived;
   const [summary, setSummary] = useState<Record<string, any> | null>(null);
@@ -167,7 +177,7 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
         if (c.blocks.has(b) || c.pending.has(b)) continue;
         c.pending.add(b);
         kernel
-          .callRaw("fetch_viewport", { card: meta.id, r0: b * BLOCK, r1: (b + 1) * BLOCK })
+          .callRaw("fetch_viewport", { card: meta.id, r0: b * BLOCK, r1: (b + 1) * BLOCK, digits })
           .then(({ result, buffers }) => {
             const cur = caches.get(meta.id);
             if (!cur || cur !== c) return; // a newer version replaced this cache
@@ -203,7 +213,7 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
           .catch(() => c.pending.delete(b));
       }
     },
-    [meta.id, meta.nview, viewKey(meta), cols],
+    [meta.id, meta.nview, viewKey(meta), cols, digits],
   );
 
   useEffect(() => {
@@ -242,13 +252,13 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
       return {
         id: c.id,
         title: c.name,
-        width: c.width ?? autoWidths.get(meta.id)?.[c.id] ?? Math.min(220, Math.max(70, 44 + c.name.length * 7.2)),
+        width: c.width ?? autoWidths.get(meta.id)?.[c.id] ?? Math.min(220, Math.max(70, 44 + c.name.length * metrics.charW * 1.05)),
         icon: c.formula ? GridColumnIcon.HeaderMath : KIND_ICON[c.kind] ?? GridColumnIcon.HeaderString,
         hasMenu: true,
         themeOverride: Object.keys(override).length ? override : undefined,
       };
     });
-  }, [cols, highlight, selectedCol, meta.id, theme, tick > 0]);
+  }, [cols, highlight, selectedCol, meta.id, theme, tick > 0, font]);
 
   // ---- cells ----
   const getCellContent = useCallback(
@@ -307,7 +317,7 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
         const maxW = rect.width - 24;
         let t = column.title as string;
         while (t.length > 1 && ctx.measureText(t).width > maxW) t = t.slice(0, -2) + "…";
-        ctx.fillText(t, rect.x + 8, rect.y + 14);
+        ctx.fillText(t, rect.x + 8, rect.y + font * 1.15);
         ctx.restore();
       }
       const orange = getComputedStyle(document.documentElement).getPropertyValue("--st-orange").trim();
@@ -317,7 +327,7 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
       ctx.save();
       ctx.font = `600 11px ${th.fontFamily}`;
       ctx.textBaseline = "middle";
-      const yMid = rect.y + (showStats ? 14 : rect.height / 2);
+      const yMid = rect.y + (showStats ? font * 1.15 : rect.height / 2);
       if (filtered) {
         ctx.fillStyle = orange;
         ctx.beginPath();
@@ -340,8 +350,8 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
       ctx.restore();
       if (s) {
         // sparkline histogram or top-value bars under the title
-        const top = rect.y + 26;
-        const h = rect.height - 30;
+        const top = rect.y + font * 2.1;
+        const h = rect.height - font * 2.1 - 4;
         const left = rect.x + 8;
         const width = rect.width - 16;
         ctx.save();
@@ -364,14 +374,14 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
           }
         }
         ctx.fillStyle = muted;
-        ctx.font = `10.5px ${th.fontFamily}`;
+        ctx.font = `${Math.max(9, font - 2)}px ${th.fontFamily}`;
         ctx.textBaseline = "alphabetic";
         const miss = s.missing ? ` · ${s.missing} missing` : "";
         ctx.fillText(`${s.unique ?? "?"} unique${miss}`, left, rect.y + rect.height - 4);
         ctx.restore();
       }
     },
-    [showStats, summary, sortIdx, meta.view.filters, meta.view.sort.length],
+    [showStats, summary, sortIdx, meta.view.filters, meta.view.sort.length, font],
   );
 
   // ---- editing ----
@@ -486,7 +496,7 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
     }
   };
 
-  const headerHeight = showStats ? 70 : 34;
+  const headerHeight = showStats ? metrics.statsHeaderHeight : metrics.headerHeight;
 
   return (
     <div className="nowheel nodrag" style={{ position: "absolute", inset: 0 }} onKeyDown={onKeyDown}>
@@ -501,8 +511,8 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
         drawCell={drawCell}
         drawHeader={drawHeader}
         headerHeight={headerHeight}
-        rowHeight={26}
-        rowMarkers={{ kind: "number", width: Math.max(36, String(meta.nview).length * 8 + 16) }}
+        rowHeight={metrics.rowHeight}
+        rowMarkers={{ kind: "number", width: Math.max(36, String(meta.nview).length * metrics.charW + 18) }}
         smoothScrollX
         smoothScrollY
         theme={gridTheme}

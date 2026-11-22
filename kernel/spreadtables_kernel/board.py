@@ -764,7 +764,7 @@ class Board:
 
     # ---- commands -------------------------------------------------------------------------
 
-    NO_UNDO = {"move_card", "resize_card", "set_column_width", "undo", "redo", "count_duplicates"}
+    NO_UNDO = {"move_card", "resize_card", "arrange_size", "set_column_width", "undo", "redo", "count_duplicates"}
 
     def command(self, name: str, params: dict) -> Any:
         fn = getattr(self, "cmd_" + name, None)
@@ -875,6 +875,22 @@ class Board:
     def cmd_move_card(self, card: str, x: float, y: float) -> dict:
         c = self.card(card)
         c.x, c.y = float(x), float(y)
+        self.modified = True
+        return {}
+
+    def cmd_arrange(self, positions: dict) -> dict:
+        """Move many cards at once (automatic layout). Undoable as one step."""
+        for cid, (x, y) in positions.items():
+            c = self.card(cid)
+            self.touch(cid)
+            c.x, c.y = float(x), float(y)
+        return {}
+
+    def cmd_arrange_size(self, card: str, x: float, y: float, w: float, h: float) -> dict:
+        """Resize from any edge (the position changes when the top or left edge moves)."""
+        c = self.card(card)
+        c.x, c.y = float(x), float(y)
+        c.w, c.h = max(200.0, float(w)), max(120.0, float(h))
         self.modified = True
         return {}
 
