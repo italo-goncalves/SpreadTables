@@ -8,8 +8,11 @@ import {
   newCalc,
   newPlot,
   newTable,
+  closeTab,
+  cycleTab,
   openBoard,
   openFunctions,
+  switchTab,
   openSolver,
   reshape,
   restartKernel,
@@ -22,6 +25,47 @@ import { isTauri } from "../kernel/client";
 import { card as getCard, cmd, redo, S, setTheme, tables, toggleStats, undo, useStore } from "../store";
 import type { TableMeta } from "../types";
 import { I } from "./icons";
+
+/** One tab per open board. Middle-click or × closes; the + starts an empty board. */
+export function TabBar() {
+  const b = useStore((s) => s.board);
+  const tabs = b.tabs ?? [];
+  return (
+    <nav className="tabbar" aria-label="Open boards">
+      {tabs.map((t) => {
+        const on = t.id === b.board_id;
+        return (
+          <div
+            key={t.id}
+            role="tab"
+            aria-selected={on}
+            className={`tab${on ? " on" : ""}`}
+            title={t.path ?? "Not saved yet"}
+            onClick={() => switchTab(t.id)}
+            onAuxClick={(e) => e.button === 1 && closeTab(t.id)}
+          >
+            <I.table />
+            <span className="tab-name">{t.name}</span>
+            {t.modified && <span className="tab-dot" title="Unsaved changes" />}
+            <button
+              className="tab-x"
+              title="Close (Ctrl W)"
+              onClick={(e) => {
+                e.stopPropagation();
+                closeTab(t.id);
+              }}
+            >
+              <I.close />
+            </button>
+          </div>
+        );
+      })}
+      <button className="tab-new" title="New board (Ctrl N)" onClick={() => newBoard()}>
+        <I.plus />
+      </button>
+    </nav>
+  );
+}
 
 export function TopBar() {
   const b = useStore((s) => s.board);
@@ -218,7 +262,11 @@ function paletteItems(): PaletteItem[] {
     { group: "File", label: "Open board…", kbd: "Ctrl O", run: () => openBoard() },
     { group: "File", label: "Save board", kbd: "Ctrl S", run: () => saveBoard() },
     { group: "File", label: "Save board as…", kbd: "Ctrl Shift S", run: () => saveBoard(true) },
-    { group: "File", label: "New board", run: () => newBoard() },
+    { group: "File", label: "New board (new tab)", kbd: "Ctrl N", run: () => newBoard() },
+    { group: "File", label: "Close tab", kbd: "Ctrl W", run: () => closeTab() },
+    { group: "File", label: "Next tab", kbd: "Ctrl Tab", run: () => cycleTab(1) },
+    { group: "File", label: "Previous tab", kbd: "Ctrl Shift Tab", run: () => cycleTab(-1) },
+    ...(S().board.tabs ?? []).filter((t) => t.id !== S().board.board_id).map((t) => ({ group: "Tabs", label: t.name, run: () => switchTab(t.id) })),
     { group: "File", label: "Show board as pandas code", run: () => showScript() },
     { group: "File", label: "Export board as pandas script…", run: () => saveScript() },
     { group: "File", label: "Export all tables to XLSX…", run: () => exportTables(tables().map((t) => t.id)) },

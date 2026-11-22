@@ -1,8 +1,8 @@
 import { ReactFlowProvider } from "@xyflow/react";
 import { useEffect, useState } from "react";
-import { importFile, openBoard, openPath, saveBoard } from "./actions";
+import { closeTab, cycleTab, importFile, newBoard, openBoard, openPath, saveBoard } from "./actions";
 import { Board } from "./components/Board";
-import { MenuLayer, Palette, StatusBar, Toasts, TopBar } from "./components/Chrome";
+import { MenuLayer, Palette, StatusBar, TabBar, Toasts, TopBar } from "./components/Chrome";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Inspector } from "./components/Inspector";
 import { Dialogs } from "./dialogs/Dialogs";
@@ -63,6 +63,22 @@ export default function App() {
         openBoard();
         return;
       }
+      // tabs (browsers keep some of these for their own tabs; the desktop app gets them all)
+      if (mod && k === "n") {
+        e.preventDefault();
+        newBoard();
+        return;
+      }
+      if (mod && k === "w") {
+        e.preventDefault();
+        closeTab();
+        return;
+      }
+      if (mod && (k === "tab" || k === "pagedown" || k === "pageup")) {
+        e.preventDefault();
+        cycleTab(k === "pageup" || (k === "tab" && e.shiftKey) ? -1 : 1);
+        return;
+      }
       if (mod && k === "i") {
         e.preventDefault();
         importFile();
@@ -85,14 +101,25 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // a file named on the command line (spreadtables board.stb), once the kernel is up
+  // files named on the command line (spreadtables a.stb b.stb), once the kernel is up,
+  // and files from later launches, which the running app receives (one window, many tabs)
   useEffect(() => {
     if (!isTauri || ks !== "ready") return;
     import("@tauri-apps/api/core").then(async ({ invoke }) => {
-      const p = await invoke<string | null>("startup_file").catch(() => null);
-      if (p) openPath(p);
+      const files = await invoke<string[]>("startup_files").catch(() => [] as string[]);
+      for (const p of files) await openPath(p);
     });
   }, [ks]);
+  useEffect(() => {
+    if (!isTauri) return;
+    let un: (() => void) | undefined;
+    import("@tauri-apps/api/event").then(async ({ listen }) => {
+      un = await listen<string[]>("open-files", async (ev) => {
+        for (const p of ev.payload) await openPath(p);
+      });
+    });
+    return () => un?.();
+  }, []);
 
   // drag and drop files onto the window (desktop only: browsers do not expose paths)
   useEffect(() => {
@@ -101,9 +128,10 @@ export default function App() {
     import("@tauri-apps/api/webview").then(async ({ getCurrentWebview }) => {
       un = await getCurrentWebview().onDragDropEvent((ev) => {
         if (ev.payload.type === "drop") {
-          const p = ev.payload.paths[0];
-          if (!p) return;
-          openPath(p);
+          const paths = ev.payload.paths;
+          (async () => {
+            for (const p of paths) await openPath(p);
+          })();
         }
       });
     });
@@ -114,7 +142,7 @@ export default function App() {
   useEffect(() => {
     const h = (e: BeforeUnloadEvent) => {
       const b = useStore.getState().board;
-      if (b.modified && b.cards.length) e.preventDefault();
+      if ((b.modified && b.cards.length) || b.tabs?.some((t) => t.modified)) e.preventDefault();
     };
     window.addEventListener("beforeunload", h);
     return () => window.removeEventListener("beforeunload", h);
@@ -124,6 +152,7 @@ export default function App() {
     <ReactFlowProvider>
       <div className="app">
         <TopBar />
+        <TabBar />
         <ErrorBoundary label="board">
           <Board />
         </ErrorBoundary>

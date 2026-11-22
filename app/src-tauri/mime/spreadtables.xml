@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The SpreadTables board file type (shared-mime-info). Installed to
+     /usr/share/mime/packages by the .deb, or to ~/.local/share/mime/packages by
+     app/scripts/dev-desktop-entry.sh. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-spreadtables">
+    <comment>SpreadTables board</comment>
+    <comment xml:lang="pt">Quadro do SpreadTables</comment>
+    <sub-class-of type="application/zip"/>
+    <generic-icon name="x-office-spreadsheet"/>
+    <glob pattern="*.stb" weight="60"/>
+    <glob pattern="*.spreadtables"/>
+  </mime-type>
+</mime-info>

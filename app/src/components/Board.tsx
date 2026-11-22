@@ -117,11 +117,17 @@ export function Board() {
   }, [rf]);
 
   // fit the view whenever a different board is loaded
+  // (each tab keeps its own view: switching back restores where you were)
   const epoch = useStore((s) => s.board.epoch);
+  const views = useRef(new Map<string, { x: number; y: number; zoom: number }>());
   useEffect(() => {
     if (!epoch) return;
-    const t = setTimeout(() => fitAll(rf), 80);
-    return () => clearTimeout(t);
+    const saved = views.current.get(epoch);
+    const t = setTimeout(() => (saved ? rf.setViewport(saved) : fitAll(rf)), saved ? 0 : 80);
+    return () => {
+      clearTimeout(t);
+      views.current.set(epoch, rf.getViewport());
+    };
   }, [epoch]);
 
   // Zoom is for the board only: Ctrl/⌘ + wheel or a touchpad pinch anywhere over the board

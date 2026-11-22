@@ -82,10 +82,36 @@ def _sanitize(o: Any) -> Any:
 class Kernel:
     def __init__(self, send: Callable[[bytes], None]):
         self.send_raw = send
-        self.board = Board(on_progress=self._progress)
         self.shell = None
-        self.board.namespace_hook = self._sync_namespace
         self.inbox: queue.Queue = queue.Queue()
+        # open boards (tabs in the interface); requests act on the active one
+        self.boards: dict[str, Board] = {}
+        self.next_board = 0
+        self.active = self._make_board()
+
+    @property
+    def board(self) -> Board:
+        return self.boards[self.active]
+
+    def _make_board(self) -> str:
+        self.next_board += 1
+        bid = f"b{self.next_board}"
+        b = Board(on_progress=self._progress)
+        b.namespace_hook = self._sync_namespace
+        self.boards[bid] = b
+        return bid
+
+    @staticmethod
+    def _is_blank(b: Board) -> bool:
+        return not b.cards and not b.functions and not b.path and not b.modified
+
+    def board_meta(self) -> dict:
+        m = self.board.meta()
+        m["board_id"] = self.active
+        m["tabs"] = [{"id": bid, "path": b.path, "modified": b.modified,
+                      "name": os.path.basename(b.path) if b.path else "Untitled board"}
+                     for bid, b in self.boards.items()]
+        return m
 
     # ---- IPython ---------------------------------------------------------------------
     def _ensure_shell(self):
@@ -126,7 +152,7 @@ class Kernel:
                 self.board.recompute()
                 changed = True
             if changed:
-                self.emit("board", self.board.meta())
+                self.emit("board", self.board_meta())
 
     def handle(self, item) -> bool:
         """`item` is a frame, or (reply function, frame) when several clients share the kernel:
@@ -176,7 +202,7 @@ class Kernel:
 
     def m_get_board(self):
         self.board.recompute()
-        return self.board.meta()
+        return self.board_meta()
 
     def m_command(self, name: str, params: dict | None = None):
         result = self.board.command(name, params or {})
@@ -281,16 +307,55 @@ class Kernel:
         persist.save(self.board, path)
         return {"path": path}, [], True
 
-    def m_open_board(self, path: str):
-        persist.load(path, self.board)
+    def m_open_board(self, path: str, new_tab: bool = True):
+        """Open a board in its own tab: the tab that already shows it, the current tab when
+        it is an empty untitled board, or a new tab."""
+        path = os.path.abspath(os.path.expanduser(path))
+        for bid, b in self.boards.items():
+            if b.path and os.path.exists(b.path) and os.path.exists(path) and os.path.samefile(b.path, path):
+                self.active = bid
+                self.board.recompute()
+                self._sync_namespace(self.board.namespace())
+                return {"path": path, "board": bid, "already_open": True}, [], True
+        reuse = not new_tab or self._is_blank(self.board)
+        bid = self.active if reuse else self._make_board()
+        try:
+            persist.load(path, self.boards[bid])
+        except Exception:
+            if not reuse:
+                del self.boards[bid]
+            raise
+        self.active = bid
         self.board.recompute()
         print(f"spreadtables kernel: opened {path}", file=sys.stderr, flush=True)
-        return {"path": path}, [], True
+        return {"path": path, "board": bid}, [], True
 
     def m_new_board(self):
-        self.board.__init__(on_progress=self._progress)
-        self.board.namespace_hook = self._sync_namespace
-        return {}, [], True
+        self.active = self._make_board()
+        return {"board": self.active}, [], True
+
+    def m_switch_board(self, board: str):
+        if board not in self.boards:
+            raise CommandError("That board is no longer open.")
+        self.active = board
+        self.board.recompute()
+        self._sync_namespace(self.board.namespace())
+        return {"board": board}, [], True
+
+    def m_close_board(self, board: str):
+        """Close a tab (the interface asks about unsaved changes first). The last tab is
+        replaced by an empty board."""
+        if board not in self.boards:
+            return {"board": self.active}, [], True
+        ids = list(self.boards)
+        del self.boards[board]
+        if not self.boards:
+            self.active = self._make_board()
+        elif board == self.active:
+            i = ids.index(board)
+            self.active = ids[i + 1] if i + 1 < len(ids) else ids[i - 1]
+            self.board.recompute()
+        return {"board": self.active}, [], True
 
     def m_export_table(self, card: str, path: str, format: str | None = None):
         c = self.board.table(card)

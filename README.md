@@ -86,5 +86,8 @@ cd app && npm test
   undoable edit.
 - **Plot** a table from its card; choose mark and columns in the inspector. Hover a
   series to see which columns it comes from.
+- **Tabs**: each open board has a tab (`Ctrl N` new, `Ctrl W` close, `Ctrl Tab` next).
+  In the desktop app, double-clicking a `.stb` file or running `spreadtables file.stb`
+  opens it in a tab of the window already open.
 - **Save** the board as a `.stb` file (`Ctrl S`), or export tables to CSV/XLSX
   and the whole board to a `.py` script.

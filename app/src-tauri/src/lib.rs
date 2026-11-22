@@ -24,23 +24,28 @@ struct Kernel {
 
 type Shared = Arc<Mutex<Kernel>>;
 
-/// A file named on the command line (`spreadtables board.stb`), handed to the interface
-/// once, when it asks after connecting to the kernel.
-struct StartupFile(Mutex<Option<String>>);
+/// Files named on the command line (`spreadtables a.stb b.stb`), handed to the interface
+/// once, when it asks after connecting to the kernel. Each opens in its own tab.
+struct StartupFiles(Mutex<Vec<String>>);
 
-fn startup_file_from_args() -> Option<String> {
-    std::env::args()
-        .skip(1)
+/// Existing files among `args` (options skipped), made absolute against `cwd`.
+fn files_from_args<I: IntoIterator<Item = String>>(args: I, cwd: &Path) -> Vec<String> {
+    args.into_iter()
         .filter(|a| !a.starts_with('-'))
-        .map(PathBuf::from)
-        .find(|p| p.is_file())
-        .and_then(|p| std::fs::canonicalize(p).ok())
+        .map(|a| {
+            let a = a.strip_prefix("file://").map(str::to_string).unwrap_or(a);
+            let p = PathBuf::from(&a);
+            if p.is_absolute() { p } else { cwd.join(p) }
+        })
+        .filter(|p| p.is_file())
+        .filter_map(|p| std::fs::canonicalize(p).ok())
         .map(|p| p.to_string_lossy().into_owned())
+        .collect()
 }
 
 #[tauri::command]
-fn startup_file(state: State<'_, StartupFile>) -> Option<String> {
-    state.0.lock().unwrap().take()
+fn startup_files(state: State<'_, StartupFiles>) -> Vec<String> {
+    std::mem::take(&mut *state.0.lock().unwrap())
 }
 
 /// Where the kernel's Python and its package live.
@@ -263,11 +268,26 @@ fn route_pinch_to_board(app: &tauri::App) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let shared: Shared = Arc::new(Mutex::new(Kernel::default()));
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let first_files = files_from_args(std::env::args().skip(1), &cwd);
     let app = tauri::Builder::default()
+        // a second launch (double-clicking a board, `spreadtables file.stb`) hands its files
+        // to the window already open, as new tabs, and exits
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            let files = files_from_args(argv.into_iter().skip(1), Path::new(&cwd));
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+            if !files.is_empty() {
+                let _ = app.emit("open-files", files);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .manage(shared.clone())
-        .manage(StartupFile(Mutex::new(startup_file_from_args())))
-        .invoke_handler(tauri::generate_handler![kernel_start, kernel_send, kernel_restart, startup_file])
+        .manage(StartupFiles(Mutex::new(first_files)))
+        .invoke_handler(tauri::generate_handler![kernel_start, kernel_send, kernel_restart, startup_files])
         .setup(|_app| {
             #[cfg(target_os = "linux")]
             route_pinch_to_board(_app);

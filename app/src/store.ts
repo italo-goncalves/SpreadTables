@@ -166,8 +166,26 @@ export async function redo() {
 
 // ---- wiring --------------------------------------------------------------------------------
 
+// selection and statistics toggles of the tabs not shown
+const tabUi = new Map<string, Pick<Store, "selected" | "selectedCol" | "showStats">>();
+
 kernel.on("board", (b: BoardMeta) => {
   const s = useStore.getState();
+  if (b.board_id && s.board.board_id && b.board_id !== s.board.board_id) {
+    tabUi.set(s.board.board_id, { selected: s.selected, selectedCol: s.selectedCol, showStats: s.showStats });
+    const ui = tabUi.get(b.board_id) ?? { selected: null, selectedCol: null, showStats: {} };
+    const ok = (id: string | null | undefined) => !!id && b.cards.some((c) => c.id === id);
+    useStore.setState({
+      board: b,
+      progress: {},
+      selection: null,
+      highlight: null,
+      selected: ok(ui.selected) ? ui.selected : null,
+      selectedCol: ui.selectedCol && ok(ui.selectedCol.card) ? ui.selectedCol : null,
+      showStats: ui.showStats,
+    });
+    return;
+  }
   const progress = { ...s.progress };
   for (const c of b.cards) if (!c.dirty) delete progress[c.id];
   const selected = s.selected && b.cards.some((c) => c.id === s.selected) ? s.selected : null;

@@ -211,12 +211,25 @@ browser blocks clipboard writes); copy and paste use Glide's own handlers.
   the sheet's 0.5 (Kelsall as above); press Solve. Fitted: classical R∞ 0.796, k 0.515;
   Klimpel 0.874, 1.073; Kelsall R∞ 1, φ 0.286, kf 0.6, ks 0.0305 (RMSE ≈ 0: the data
   look generated from this model); gamma 0.825, λ 5.71, P 3.23; mixed 0.922, k 1.60.
-- **Command line:** `spreadtables path/to/board.stb` opens that board once the kernel is
-  up (a data file is imported instead). The desktop entry passes `%f`, so a file manager
-  can open boards with the app; a `.stb` MIME type and a single running instance (a
-  second launch opening in the first window) are not set up yet. In development:
-  `npx tauri dev -- -- /absolute/path.stb` (cargo runs in `src-tauri/`, so use an
-  absolute path). The kernel logs `opened <path>` to stderr.
+- **Tabs:** one kernel holds several boards; requests act on the active one, and
+  `switch_board`, `new_board`, `open_board` (new tab, or the tab already showing that
+  file, or the current tab when it is an empty untitled board) and `close_board` manage
+  them. Board meta carries `board_id` and `tabs`. Each board keeps its own undo history;
+  the interface keeps each tab's selection, statistics toggles and view. The IPython
+  console shares one namespace, refreshed with the active board's tables on a switch.
+  Keys: Ctrl N new board, Ctrl W close, Ctrl Tab / Ctrl PgDn next (browsers keep some of
+  these; the desktop app gets them all).
+- **Command line and single instance:** `spreadtables a.stb b.stb` opens each file in a
+  tab once the kernel is up (data files are imported instead). A second launch hands
+  its files to the running window (tauri-plugin-single-instance) and exits. In
+  development: `npx tauri dev -- -- /absolute/path.stb` (cargo runs in `src-tauri/`).
+  The kernel logs `opened <path>` to stderr.
+- **File type:** `application/x-spreadtables` for `*.stb` (and `*.spreadtables`), a zip
+  subclass, defined in `app/src-tauri/mime/spreadtables.xml`. The .deb installs it and
+  an icon; `app/scripts/dev-desktop-entry.sh` installs it for the current user and makes
+  the development build the default app, so double-clicking a board opens it in a tab
+  while `tauri dev` runs. `.stb` is also an AutoCAD plot style extension; the glob
+  weight is low so an installed AutoCAD type would win.
 - **Line plots** can draw chosen series as points only (measured data next to curves).
 - **Disabled primary buttons** looked enabled (only the text colour changed); they are
   now dimmed.

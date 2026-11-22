@@ -167,7 +167,16 @@ export interface SolverSetup {
   last?: SolverResult | null;
 }
 
+export interface TabMeta {
+  id: string;
+  name: string;
+  path: string | null;
+  modified: boolean;
+}
+
 export interface BoardMeta {
+  board_id?: string;
+  tabs?: TabMeta[];
   cards: CardMeta[];
   edges: EdgeMeta[];
   functions?: FuncMeta[];

@@ -49,29 +49,20 @@ export async function importFile(path?: string) {
   useStore.setState({ dialog: { kind: "import", path: p } });
 }
 
+/** Open a board in a tab of its own (or switch to the tab that already shows it). */
 export async function openBoard() {
-  if (S().board.modified && S().board.cards.length) {
-    const ok = await confirmDialog("Open another board?", "Unsaved changes on this board will be lost.", "Open");
-    if (!ok) return;
-  }
   const p = await pickPath("open", { title: "Open a board", ext: ["stb", "spreadtables"], purpose: "open" });
   if (!p) return;
-  const r = await call("open_board", { path: p });
-  if (r) {
-    addRecent(p);
-    toast("ok", `Opened ${p.split("/").pop()}`);
-    setTimeout(() => window.dispatchEvent(new Event("st-fit")), 50);
-  }
+  await openPath(p);
 }
 
 /** Open a board file, or import a data file (drag and drop, command line). */
 export async function openPath(p: string) {
   if (p.endsWith(".stb") || p.endsWith(".spreadtables")) {
-    const r = await call("open_board", { path: p });
+    const r = await call<{ already_open?: boolean }>("open_board", { path: p });
     if (r) {
       addRecent(p);
-      toast("ok", `Opened ${p.split("/").pop()}`);
-      setTimeout(() => window.dispatchEvent(new Event("st-fit")), 50);
+      if (!r.already_open) toast("ok", `Opened ${p.split("/").pop()}`);
     }
   } else await importFile(p);
 }
@@ -89,12 +80,30 @@ export async function saveBoard(saveAs = false) {
   }
 }
 
+/** A new empty board in its own tab. */
 export async function newBoard() {
-  if (S().board.modified && S().board.cards.length) {
-    const ok = await confirmDialog("Start a new board?", "Unsaved changes on this board will be lost.", "New board");
+  await call("new_board");
+}
+
+export async function switchTab(id: string) {
+  if (id !== S().board.board_id) await call("switch_board", { board: id });
+}
+
+/** Switch to the next (or previous) tab. */
+export async function cycleTab(step: 1 | -1) {
+  const tabs = S().board.tabs ?? [];
+  const i = tabs.findIndex((t) => t.id === S().board.board_id);
+  if (tabs.length > 1 && i >= 0) await switchTab(tabs[(i + step + tabs.length) % tabs.length].id);
+}
+
+export async function closeTab(id?: string) {
+  const tab = (S().board.tabs ?? []).find((t) => t.id === (id ?? S().board.board_id));
+  if (!tab) return;
+  if (tab.modified) {
+    const ok = await confirmDialog(`Close “${tab.name}”?`, "Its unsaved changes will be lost.", "Close without saving");
     if (!ok) return;
   }
-  await call("new_board");
+  await call("close_board", { board: tab.id });
 }
 
 export function confirmDialog(title: string, body: string, ok: string): Promise<boolean> {

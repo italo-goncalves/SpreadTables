@@ -50,8 +50,24 @@
         "depends": [
           "python3"
         ],
-        "desktopTemplate": "spreadtables.desktop"
+        "desktopTemplate": "spreadtables.desktop",
+        "files": {
+          "/usr/share/mime/packages/spreadtables.xml": "mime/spreadtables.xml",
+          "/usr/share/icons/hicolor/256x256/mimetypes/application-x-spreadtables.png": "../../design/icon/png/spreadtables-256.png"
+        }
       }
-    }
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "stb",
+          "spreadtables"
+        ],
+        "name": "SpreadTables board",
+        "description": "SpreadTables board",
+        "mimeType": "application/x-spreadtables",
+        "role": "Editor"
+      }
+    ]
   }
 }
