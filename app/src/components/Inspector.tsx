@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { reshape } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
@@ -233,14 +233,12 @@ function TableInspector({ t }: { t: TableMeta }) {
           </h4>
           <div className="kv">
             {recipeSummary(t).map(([k, v]) => (
-              <>
-                <span className="k" key={k + "k"}>
-                  {k}
-                </span>
-                <span className="v" key={k + "v"} title={v}>
+              <Fragment key={k}>
+                <span className="k">{k}</span>
+                <span className="v" title={v}>
                   {v}
                 </span>
-              </>
+              </Fragment>
             ))}
           </div>
           <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
