@@ -24,6 +24,25 @@ struct Kernel {
 
 type Shared = Arc<Mutex<Kernel>>;
 
+/// A file named on the command line (`spreadtables board.stb`), handed to the interface
+/// once, when it asks after connecting to the kernel.
+struct StartupFile(Mutex<Option<String>>);
+
+fn startup_file_from_args() -> Option<String> {
+    std::env::args()
+        .skip(1)
+        .filter(|a| !a.starts_with('-'))
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn startup_file(state: State<'_, StartupFile>) -> Option<String> {
+    state.0.lock().unwrap().take()
+}
+
 /// Where the kernel's Python and its package live.
 struct KernelEnv {
     python: PathBuf,
@@ -247,7 +266,8 @@ pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(shared.clone())
-        .invoke_handler(tauri::generate_handler![kernel_start, kernel_send, kernel_restart])
+        .manage(StartupFile(Mutex::new(startup_file_from_args())))
+        .invoke_handler(tauri::generate_handler![kernel_start, kernel_send, kernel_restart, startup_file])
         .setup(|_app| {
             #[cfg(target_os = "linux")]
             route_pinch_to_board(_app);

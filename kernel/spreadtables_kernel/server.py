@@ -284,6 +284,7 @@ class Kernel:
     def m_open_board(self, path: str):
         persist.load(path, self.board)
         self.board.recompute()
+        print(f"spreadtables kernel: opened {path}", file=sys.stderr, flush=True)
         return {"path": path}, [], True
 
     def m_new_board(self):

@@ -64,6 +64,18 @@ export async function openBoard() {
   }
 }
 
+/** Open a board file, or import a data file (drag and drop, command line). */
+export async function openPath(p: string) {
+  if (p.endsWith(".stb") || p.endsWith(".spreadtables")) {
+    const r = await call("open_board", { path: p });
+    if (r) {
+      addRecent(p);
+      toast("ok", `Opened ${p.split("/").pop()}`);
+      setTimeout(() => window.dispatchEvent(new Event("st-fit")), 50);
+    }
+  } else await importFile(p);
+}
+
 export async function saveBoard(saveAs = false) {
   let path = S().board.path;
   if (!path || saveAs) {

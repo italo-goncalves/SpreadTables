@@ -1,6 +1,6 @@
 import { ReactFlowProvider } from "@xyflow/react";
 import { useEffect, useState } from "react";
-import { importFile, openBoard, saveBoard } from "./actions";
+import { importFile, openBoard, openPath, saveBoard } from "./actions";
 import { Board } from "./components/Board";
 import { MenuLayer, Palette, StatusBar, Toasts, TopBar } from "./components/Chrome";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -85,6 +85,15 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // a file named on the command line (spreadtables board.stb), once the kernel is up
+  useEffect(() => {
+    if (!isTauri || ks !== "ready") return;
+    import("@tauri-apps/api/core").then(async ({ invoke }) => {
+      const p = await invoke<string | null>("startup_file").catch(() => null);
+      if (p) openPath(p);
+    });
+  }, [ks]);
+
   // drag and drop files onto the window (desktop only: browsers do not expose paths)
   useEffect(() => {
     if (!isTauri) return;
@@ -94,9 +103,7 @@ export default function App() {
         if (ev.payload.type === "drop") {
           const p = ev.payload.paths[0];
           if (!p) return;
-          if (p.endsWith(".stb") || p.endsWith(".spreadtables")) {
-            import("./store").then(({ call }) => call("open_board", { path: p }));
-          } else importFile(p);
+          openPath(p);
         }
       });
     });

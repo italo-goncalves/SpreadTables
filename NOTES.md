@@ -211,6 +211,12 @@ browser blocks clipboard writes); copy and paste use Glide's own handlers.
   the sheet's 0.5 (Kelsall as above); press Solve. Fitted: classical R∞ 0.796, k 0.515;
   Klimpel 0.874, 1.073; Kelsall R∞ 1, φ 0.286, kf 0.6, ks 0.0305 (RMSE ≈ 0: the data
   look generated from this model); gamma 0.825, λ 5.71, P 3.23; mixed 0.922, k 1.60.
+- **Command line:** `spreadtables path/to/board.stb` opens that board once the kernel is
+  up (a data file is imported instead). The desktop entry passes `%f`, so a file manager
+  can open boards with the app; a `.stb` MIME type and a single running instance (a
+  second launch opening in the first window) are not set up yet. In development:
+  `npx tauri dev -- -- /absolute/path.stb` (cargo runs in `src-tauri/`, so use an
+  absolute path). The kernel logs `opened <path>` to stderr.
 - **Line plots** can draw chosen series as points only (measured data next to curves).
 - **Disabled primary buttons** looked enabled (only the text colour changed); they are
   now dimmed.
