@@ -1,0 +1,81 @@
+# SpreadTables
+
+A board of finite, editable tables and plots, backed by pandas. Import CSV or Excel
+files, edit cells like a spreadsheet, and create linked tables with pivot, melt, group-by,
+join, stack, transpose and de-duplication. Derived tables, formula columns, calc values
+and plots recompute when their sources change, and the whole board exports as a
+readable pandas script.
+
+<p align="center"><img src="design/icon/png/spreadtables-128.png" width="96" alt="SpreadTables icon: two green tables joined by orange edges into a third"></p>
+
+- [SPEC.md](SPEC.md): the design. [NOTES.md](NOTES.md): decisions taken while building.
+- `kernel/`: the Python package `spreadtables_kernel` (pandas, the formula language,
+  the edit log, recipes, file formats) with its tests.
+- `app/`: the React interface and the Tauri desktop shell (`app/src-tauri`).
+- `samples/`: MPG and Iris, and `demo.spreadtables`, a board built from them.
+
+## Run it
+
+You need Python 3.12+, Node 20+ and, for the desktop build, Rust and the WebKitGTK
+development packages (Debian/Ubuntu: `libwebkit2gtk-4.1-dev libxdo-dev
+libayatana-appindicator3-dev librsvg2-dev build-essential`).
+
+Set up the kernel environment once:
+
+```bash
+cd kernel && python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+```
+
+Install the front-end packages once:
+
+```bash
+cd app && npm install
+```
+
+**Desktop app** (starts the kernel itself):
+
+```bash
+cd app && npx tauri dev
+```
+
+**In a browser** (two terminals):
+
+```bash
+cd app && npm run kernel
+```
+
+```bash
+cd app && npm run dev
+```
+
+Then open http://127.0.0.1:5183. Open `samples/demo.spreadtables` from the toolbar to see
+a finished board.
+
+## Test
+
+```bash
+cd kernel && .venv/bin/python -m pytest
+```
+
+```bash
+cd app && npm test
+```
+
+## Using it
+
+- **Import** a CSV, TSV or Excel file (`Ctrl I`). Column names are cleaned so they work in
+  formulas and code; every change is listed.
+- **Edit** cells by typing; paste blocks from a spreadsheet; `Ctrl D` fills down; `Del`
+  clears. Every edit is stored as a pandas `df.at[...]`/`df.loc[...]` statement, listed in
+  the inspector's *Changes*, where single edits can be reverted.
+- **Sort and filter** from the column header menu (right-click a header). They change the
+  view only; *Current view as new table* makes them permanent.
+- **Reshape** from the card's ⋯ menu or `Ctrl K`. The result is a new card, linked by an
+  orange edge and recomputed whenever the source changes. *Freeze* pauses it; *Detach*
+  turns it into an editable table.
+- **Formulas**: add a formula column (`=ROUND([mpg] * 0.425, 2)`), or a calc card of named
+  values (`mean mpg = MEAN(mpg[mpg])`) that any formula can use (`[mpg] > {mean mpg}`).
+- **Plot** a table from its card; choose mark and columns in the inspector. Hover a
+  series to see which columns it comes from.
+- **Save** the board as a `.spreadtables` file (`Ctrl S`), or export tables to CSV/XLSX
+  and the whole board to a `.py` script.

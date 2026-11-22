@@ -1,0 +1,226 @@
+//! SpreadTables desktop shell.
+//!
+//! The Rust side owns the Python kernel process and moves bytes; it never parses data.
+//! Frames from the kernel (u32 length + frame on stdout) are forwarded unchanged to the
+//! web view through a raw IPC channel; frames from the web view arrive as raw invoke
+//! bodies and are written to the kernel's stdin with the same length prefix.
+
+use std::io::{BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+
+#[derive(Default)]
+struct Kernel {
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    channel: Option<Channel<InvokeResponseBody>>,
+    starting: bool,
+}
+
+type Shared = Arc<Mutex<Kernel>>;
+
+/// Where the kernel's Python and its package live.
+struct KernelEnv {
+    python: PathBuf,
+    kernel_dir: PathBuf,
+}
+
+fn exists(p: &Path) -> bool {
+    p.exists()
+}
+
+fn venv_python(env: &Path) -> PathBuf {
+    if cfg!(windows) {
+        env.join("Scripts").join("python.exe")
+    } else {
+        env.join("bin").join("python")
+    }
+}
+
+fn find_uv() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let mut candidates = vec![home.join(".local/bin/uv"), home.join(".cargo/bin/uv")];
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            candidates.push(dir.join("uv"));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Resolve (and on first run create) the kernel environment.
+///
+/// Order: SPREADTABLES_PYTHON; the repository's kernel/.venv (development); an
+/// environment in the app data directory, created with uv from the bundled pyproject.
+fn resolve_env(app: &AppHandle) -> Result<KernelEnv, String> {
+    let dev_kernel = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../kernel");
+    let res_kernel = app.path().resource_dir().ok().map(|d| d.join("kernel"));
+    let kernel_dir = std::env::var_os("SPREADTABLES_KERNEL_DIR")
+        .map(PathBuf::from)
+        .or_else(|| if exists(&dev_kernel.join("spreadtables_kernel")) { Some(dev_kernel.clone()) } else { None })
+        .or(res_kernel.clone())
+        .ok_or("Cannot find the kernel package.")?;
+
+    if let Some(py) = std::env::var_os("SPREADTABLES_PYTHON") {
+        return Ok(KernelEnv { python: PathBuf::from(py), kernel_dir });
+    }
+    let dev_py = venv_python(&dev_kernel.join(".venv"));
+    if exists(&dev_py) && kernel_dir == dev_kernel {
+        return Ok(KernelEnv { python: dev_py, kernel_dir });
+    }
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let env_dir = data.join("env");
+    let py = venv_python(&env_dir);
+    if exists(&py) {
+        return Ok(KernelEnv { python: py, kernel_dir });
+    }
+    // first run: create the environment with uv
+    let uv = find_uv().ok_or(
+        "The kernel environment does not exist and uv was not found. Install uv \
+         (https://docs.astral.sh/uv/) or set SPREADTABLES_PYTHON to a Python with pandas.",
+    )?;
+    let _ = app.emit("kernel-setup", "Creating the Python environment (first run only)…");
+    std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+    let st = Command::new(&uv)
+        .args(["venv", "--python", "3.12", "--seed"])
+        .arg(&env_dir)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !st.success() {
+        return Err("uv could not create the environment.".into());
+    }
+    let _ = app.emit("kernel-setup", "Installing pandas, pyarrow and IPython…");
+    let st = Command::new(&uv)
+        .args(["pip", "install", "--python"])
+        .arg(&py)
+        .arg("-r")
+        .arg(kernel_dir.join("pyproject.toml"))
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !st.success() {
+        return Err("uv could not install the kernel's packages.".into());
+    }
+    Ok(KernelEnv { python: py, kernel_dir })
+}
+
+fn spawn_kernel(app: &AppHandle, shared: &Shared) -> Result<(), String> {
+    let env = resolve_env(app)?;
+    let mut child = Command::new(&env.python)
+        .args(["-m", "spreadtables_kernel"])
+        .env("PYTHONPATH", &env.kernel_dir)
+        .env("PYTHONUNBUFFERED", "1")
+        .current_dir(std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("Could not start {}: {e}", env.python.display()))?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let stdin = child.stdin.take().ok_or("no stdin")?;
+    {
+        let mut k = shared.lock().unwrap();
+        k.child = Some(child);
+        k.stdin = Some(stdin);
+    }
+    let shared2 = shared.clone();
+    let app2 = app.clone();
+    thread::spawn(move || {
+        let mut r = BufReader::with_capacity(1 << 20, stdout);
+        let mut head = [0u8; 4];
+        loop {
+            if r.read_exact(&mut head).is_err() {
+                break;
+            }
+            let n = u32::from_le_bytes(head) as usize;
+            let mut buf = vec![0u8; n];
+            if r.read_exact(&mut buf).is_err() {
+                break;
+            }
+            let ch = shared2.lock().unwrap().channel.clone();
+            if let Some(ch) = ch {
+                let _ = ch.send(InvokeResponseBody::Raw(buf));
+            }
+        }
+        let _ = app2.emit("kernel-state", "lost");
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn kernel_start(app: AppHandle, state: State<'_, Shared>, channel: Channel<InvokeResponseBody>) -> Result<(), String> {
+    let shared = state.inner().clone();
+    {
+        let mut k = shared.lock().unwrap();
+        k.channel = Some(channel);
+        if k.child.is_some() || k.starting {
+            // a reload of the web view: the kernel keeps running; tell the page it is ready
+            drop(k);
+            let _ = app.emit("kernel-state", "ready");
+            return Ok(());
+        }
+        k.starting = true;
+    }
+    // environment setup can take a while on first run: do it off the IPC thread
+    thread::spawn(move || {
+        let r = spawn_kernel(&app, &shared);
+        shared.lock().unwrap().starting = false;
+        if let Err(e) = r {
+            eprintln!("kernel: {e}");
+            let _ = app.emit("kernel-error", e);
+            let _ = app.emit("kernel-state", "lost");
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn kernel_send(state: State<'_, Shared>, request: Request<'_>) -> Result<(), String> {
+    let bytes = match request.body() {
+        InvokeBody::Raw(b) => b.clone(),
+        InvokeBody::Json(_) => return Err("expected a raw frame".into()),
+    };
+    let mut k = state.lock().unwrap();
+    let stdin = k.stdin.as_mut().ok_or("the kernel is not running")?;
+    stdin.write_all(&(bytes.len() as u32).to_le_bytes()).map_err(|e| e.to_string())?;
+    stdin.write_all(&bytes).map_err(|e| e.to_string())?;
+    stdin.flush().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn kernel_restart(app: AppHandle, state: State<'_, Shared>) -> Result<(), String> {
+    let shared = state.inner().clone();
+    {
+        let mut k = shared.lock().unwrap();
+        if let Some(mut c) = k.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        k.stdin = None;
+    }
+    let _ = app.emit("kernel-state", "connecting");
+    spawn_kernel(&app, &shared)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let shared: Shared = Arc::new(Mutex::new(Kernel::default()));
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(shared.clone())
+        .invoke_handler(tauri::generate_handler![kernel_start, kernel_send, kernel_restart])
+        .build(tauri::generate_context!())
+        .expect("error while building SpreadTables");
+    app.run(move |_handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(mut c) = shared.lock().unwrap().child.take() {
+                let _ = c.kill();
+            }
+        }
+    });
+}

@@ -1,5 +1,5 @@
 import { ReactFlowProvider } from "@xyflow/react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { importFile, openBoard, saveBoard } from "./actions";
 import { Board } from "./components/Board";
 import { MenuLayer, Palette, StatusBar, Toasts, TopBar } from "./components/Chrome";
@@ -19,6 +19,12 @@ export default function App() {
   const theme = useStore((s) => s.theme);
   const ks = useStore((s) => s.kernelState);
   const hello = useStore((s) => s.hello);
+  const [kmsg, setKmsg] = useState<{ kind: string; text: string } | null>(null);
+  useEffect(() => {
+    const h = (e: Event) => setKmsg((e as CustomEvent).detail);
+    window.addEventListener("st-kernel-msg", h);
+    return () => window.removeEventListener("st-kernel-msg", h);
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -112,7 +118,11 @@ export default function App() {
               <span style={{ color: "var(--st-green)" }}>Tables</span>
             </div>
             <div>
-              {ks === "lost"
+              {kmsg?.kind === "error" ? (
+                <span style={{ color: "var(--st-danger)", maxWidth: 520, display: "inline-block" }}>{kmsg.text}</span>
+              ) : kmsg?.kind === "setup" && ks !== "lost" ? (
+                kmsg.text
+              ) : ks === "lost"
                 ? isTauri
                   ? "The Python kernel did not start. Check that the kernel environment exists (see README)."
                   : "Waiting for the kernel on ws://127.0.0.1:8977 — run `npm run kernel` in app/."

@@ -90,6 +90,12 @@ export function buildSpec(d: any, spec: PlotSpec, theme: string) {
   };
   if (d.mark === "bar" && d.series?.length > 1) enc.xOffset = { field: "series" };
   if (colorEnc) enc.color = colorEnc;
+  // hovering a series (mark or legend entry) selects it: the board highlights its column
+  const multi = colorEnc?.field === "series";
+  const params = multi
+    ? [{ name: "hl", select: { type: "point", fields: ["series"], on: "pointerover", clear: "pointerout" }, bind: { legend: "pointerover" } }]
+    : undefined;
+  if (multi) enc.opacity = { condition: { param: "hl", value: 1, empty: true }, value: 0.2 };
   if (f.size && d.mark === "point") enc.size = { field: "size", type: "quantitative", title: f.size.title };
   if (d.mark === "box" && !f.y) {
     enc.y = enc.x;
@@ -97,5 +103,6 @@ export function buildSpec(d: any, spec: PlotSpec, theme: string) {
     delete enc.x;
   }
   void spec;
-  return { ...base, mark, encoding: enc };
+  const m: any = multi && d.mark === "line" ? { ...mark, point: { size: 24, filled: true } } : mark;
+  return { ...base, mark: m, encoding: enc, ...(params ? { params } : {}) };
 }

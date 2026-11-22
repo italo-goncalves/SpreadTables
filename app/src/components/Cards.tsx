@@ -180,6 +180,7 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
   const selCol = useStore((s) => s.selectedCol);
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<Result | null>(null);
+  const hostCols = useRef<string[]>([]);
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const inputVersion = input?.version;
@@ -198,15 +199,22 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
         view.current?.finalize();
         const r = await embed(host.current, spec as any, { actions: false, renderer: "canvas", tooltip: { theme: theme } });
         view.current = r;
-        // lineage: hovering a series highlights the column it came from
-        r.view.addEventListener("mouseover", (_e, item: any) => {
-          const datum = item?.datum;
-          const name = datum?.series ?? datum?.value;
-          const s = d.series.find((x: any) => x.name === name);
-          const cols = s ? [s.col] : [c.spec.x, ...(c.spec.y || []), c.spec.color].filter(Boolean);
-          if (c.input) useStore.setState({ highlight: { card: c.input, cols } });
-        });
-        r.view.addEventListener("mouseout", () => useStore.setState({ highlight: null }));
+        // lineage: hovering the plot highlights the columns it uses; hovering one series
+        // (mark or legend entry) narrows the highlight to that series' column
+        const all = [c.spec.x, ...(c.spec.y || []), c.spec.color, c.spec.size].filter(Boolean) as string[];
+        hostCols.current = all;
+        if (d.series?.length > 1) {
+          try {
+            r.view.addSignalListener("hl", (_n: string, v: any) => {
+              const raw = v?.series ?? v?.vlPoint?.or?.[0]?.series;
+              const name = Array.isArray(raw) ? raw[0] : raw;
+              const s = d.series.find((x: any) => x.name === name);
+              if (c.input) useStore.setState({ highlight: { card: c.input, cols: s ? [s.col, c.spec.x].filter(Boolean) as string[] : all } });
+            });
+          } catch {
+            /* no selection in this spec */
+          }
+        }
       })
       .catch((e) => !cancelled && setErr(e.message));
     return () => {
@@ -236,6 +244,7 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
     >
       <div
         className="plot-body nodrag nowheel"
+        onMouseEnter={() => c.input && useStore.setState({ highlight: { card: c.input, cols: hostCols.current } })}
         onMouseLeave={() => useStore.setState({ highlight: null })}
       >
         {err ? <div className="card-error">{err}</div> : <div ref={host} style={{ width: "100%", height: "100%" }} />}

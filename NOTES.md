@@ -1,0 +1,98 @@
+# Build notes
+
+Decisions and gaps filled while building the prototype from [SPEC.md](SPEC.md), started
+2026-11-22. Each entry says what was decided and why. Where the build differs from the
+spec, the spec is not yet updated; this file is the record.
+
+## Architecture
+
+- **No Jupyter wire protocol (yet).** The spec proposed ipykernel with a Jupyter comm.
+  The prototype runs its own Python process instead: an IPython `InteractiveShell` plus
+  a small framed protocol over stdin/stdout (desktop) or a WebSocket (browser development).
+  Reasons: no ZeroMQ in Rust, one less moving part, and the frame format (JSON header +
+  binary buffers) is the same idea as a comm message, so switching to ipykernel later only
+  changes the transport. Interrupting a long computation is therefore not implemented.
+  The IPython shell is real: the **Python console** (toolbar, or `Ctrl K` → *Python
+  console*) runs code in it, with every table available as a DataFrame variable.
+- **Two transports, one protocol.** `python -m spreadtables_kernel` speaks
+  length-prefixed frames on stdio; `--ws PORT` speaks the same frames over a WebSocket.
+  The front end picks the transport automatically (Tauri or browser). This makes it
+  possible to develop and test the UI in a plain browser.
+- **Dependency graph per column, not per card.** The spec's card-level DAG cannot express
+  a very common case: a formula column that compares against a calc value computed from
+  the same table (`[mpg] > {mean mpg}`, where `mean mpg = MEAN(mpg[mpg])`). Recompute now
+  works on nodes: each table's base data, each formula column, each calc value, and a
+  final "card" node. Loops are still detected and refused with the names involved.
+- **Arrow carries display strings.** Viewports are Arrow IPC batches, but cell values are
+  formatted in the kernel (numbers to six significant digits, dates as ISO). This keeps
+  the grid simple and identical in both themes; raw values never need to reach the UI for
+  display. Conditional formats travel as extra Arrow columns (`__bg_<col>`, `__bar_<col>`).
+
+## Data and types
+
+- **pandas 3 default dtypes**, not `dtype_backend="pyarrow"` everywhere: text columns are
+  pandas 3's Arrow-backed `str`; numbers stay NumPy so formulas can use NumPy functions
+  without surprises. Integer columns that gain missing values become nullable `Int64`.
+- **Stable row labels.** Source tables get a hidden `_row` index at import. Edits use it.
+  Derived tables are re-indexed `0..n-1` after each recompute.
+- **Inserting rows** is written as
+  `df = pd.concat([df.iloc[:p], new_rows, df.iloc[p:]])` rather than keeping a separate
+  order list, so the exported code reproduces the order exactly.
+- **Edit blocks** up to 24 cells are written inline in the code (`df.loc[...] = [...]`);
+  larger blocks are assigned from a `block_<n>` variable defined just above. In the board
+  file all edit values are stored inline in `board.json` (the spec's Parquet blocks for
+  large pastes are not implemented).
+- **Undo vs revert.** Undo restores the board state per command. Revert (Changes panel)
+  appends an inverse entry, so the log stays append-only. Deleting rows or columns and
+  changing types can be undone but not reverted later (their old data is kept in memory
+  only, not in the file).
+- **Sort and filter are view state** and do not change the data or the exported code.
+  *Current view as new table* turns them into a derived table with real code.
+- **Moving and resizing cards** are not undoable (they would flood the undo stack).
+
+## Formula language
+
+- Implemented as specified: brackets for columns, bare or braced board names, UPPERCASE
+  functions, lowercase keywords, `??`, `&`, `in (...)`, `by=` for grouped aggregates and
+  window functions. The Python and TypeScript lexers share one fixture file.
+- **Columns of another table** can only be used inside an aggregate or `LOOKUP`; using one
+  element-wise is refused, because its rows do not line up with the current table. The
+  SPEC example `[unit price] * {fx rates}[usd]` is therefore not valid; `SUM({fx rates}[usd])`
+  is.
+- `WEEKDAY` is ISO (Monday = 1). `MID`, `SPLIT` are 1-based like spreadsheets.
+  `COUNT` counts non-missing values, `COUNTA` counts rows.
+- Static type checking is limited to syntax, names and arity; type errors (for example
+  `UPPER` on a number column) are reported when the formula runs, on the column.
+
+## Interface
+
+- **Click a header** selects the column (inspector shows its statistics and type);
+  sorting is in the header menu (right-click or the ⋯ in the header) and the inspector.
+  The spec's "click to sort" was dropped because a click is also the natural way to
+  select a column.
+- **Column statistics** are drawn inside the header (sparkline histogram or top-value
+  bars, unique and missing counts), toggled per card with the bars icon.
+- **Lineage highlighting** works both ways: hovering a plot series highlights its source
+  columns in orange; selecting a column glows every plot card that uses it. Selecting a
+  card brightens its lineage edges and outlines connected cards.
+- **Pinning calc values as big tiles** was not built; calc cards show name, formula and
+  value.
+- Board zoom is limited to 1.6× because canvas grids get soft when scaled up (the
+  zoom-blur risk in SPEC §3); at 1.0 and below they are sharp.
+- The browser build uses an in-app file browser (served by the kernel) because browsers
+  cannot see file paths; the desktop build uses native dialogs and file drag and drop.
+
+## Environment
+
+- Tested with Python 3.14, pandas 3.1.1, pyarrow 26, IPython 9.18, React 18.3,
+  @xyflow/react 13, Glide Data Grid 6.0.3, Vega-Lite 6, Tauri 2.
+- Desktop start-up looks for Python in this order: `SPREADTABLES_PYTHON`; the repository's
+  `kernel/.venv` (development); `<app data>/env`, created with **uv** on first run from the
+  bundled `pyproject.toml`. uv is not bundled; it must be on `PATH` or in `~/.local/bin`.
+
+## Known gaps
+
+- No interrupt for long computations; a runaway formula blocks the kernel until it ends.
+- Undo history is lost when a board is reopened (by design for now).
+- Plots of more than 20,000 points are sampled; aggregated marks are computed exactly.
+- Only Linux was built and tested.

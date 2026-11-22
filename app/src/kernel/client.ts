@@ -68,6 +68,10 @@ class TauriTransport implements Transport {
       };
       const ev = await import("@tauri-apps/api/event");
       await ev.listen<string>("kernel-state", (e) => onState(e.payload as KernelState));
+      // first-run environment setup and start-up errors, shown on the splash screen
+      const relay = (kind: string) => (e: { payload: string }) => window.dispatchEvent(new CustomEvent("st-kernel-msg", { detail: { kind, text: e.payload } }));
+      await ev.listen<string>("kernel-setup", relay("setup"));
+      await ev.listen<string>("kernel-error", relay("error"));
       await core.invoke("kernel_start", { channel: ch });
       this.ready = true;
       for (const f of this.queue.splice(0)) this.send(f);
