@@ -109,6 +109,18 @@ Browser build, kernel over WebSocket, on this machine (8 cores), with a generate
 The view order is recomputed only when an edit touches a sort or filter column, or rows
 are added or removed.
 
+## Desktop build status
+
+- `npx tauri dev` was run: the shell started the kernel from `kernel/.venv` over stdio
+  and the interface connected through the raw IPC channel.
+- `npx tauri build --bundles deb` produces `SpreadTables_0.1.0_amd64.deb` (2.6 MB) with the
+  kernel package under `/usr/lib/SpreadTables/kernel`. The bundle copies `__pycache__`
+  folders too (harmless).
+- **Not verified:** the first-run setup on a machine without the repository (the app
+  creates `<app data>/env` with uv). On this machine the built binary finds the repository's
+  `kernel/.venv` first, because its path is compiled in for development.
+- The .deb was not installed (that needs sudo).
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.
