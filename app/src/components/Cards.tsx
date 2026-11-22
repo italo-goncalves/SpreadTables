@@ -138,7 +138,7 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
   const c = useStore((s) => s.board.cards.find((x) => x.id === data.id)) as TableMeta | undefined;
   usePrefs((p) => p.statsByDefault);
   const stats = useStore((s) => statsOn(s.showStats, data.id));
-  if (!c) return null;
+  if (!c || c.kind !== "table") return null; // the id can name another kind of card right after a board opens
   const nf = Object.keys(c.view.filters).length;
   const src = c.derived ? c.origin.recipe?.inputs.map((i) => getCard(i)?.name).filter(Boolean).join(", ") : null;
   const rows = c.nview !== c.nrows ? `${c.nview.toLocaleString()} of ${c.nrows.toLocaleString()}` : c.nrows.toLocaleString();
@@ -235,7 +235,7 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
   }, [c?.version, c?.id, JSON.stringify(c?.spec), inputVersion, theme, c?.w, c?.h]);
 
   useEffect(() => () => view.current?.finalize(), []);
-  if (!c) return null;
+  if (!c || c.kind !== "plot") return null;
   const tools = (
     <button className="btn icon" title="Plot settings" onClick={() => useStore.setState({ selected: c.id })}>
       <I.brush />
@@ -355,7 +355,7 @@ export const CalcNode = memo(({ data }: { data: { id: string } }) => {
   const c = useStore((s) => s.board.cards.find((x) => x.id === data.id)) as CalcMeta | undefined;
   const [name, setName] = useState("");
   const [text, setText] = useState("");
-  if (!c) return null;
+  if (!c || c.kind !== "calc") return null;
   const add = async () => {
     if (!name.trim() || !text.trim()) return;
     const r = await cmd("add_calc_value", { card: c.id, name, text });

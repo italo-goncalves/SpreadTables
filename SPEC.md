@@ -362,6 +362,7 @@ names that differ only by case, and names that are 255 characters long.
   plus `SUMIF`/`COUNTIF`/`MEANIF` of the form `SUMIF([sales], [region] = "N")`
 - **Window:** `RANK CUMSUM LAG LEAD ROWNUM` with an optional `by=[group]` argument
 - **Lookup:** `LOOKUP`
+- **Position:** `FIRST LAST` (added with the solver work)
 
 ### 7.5 Calc card
 
@@ -371,6 +372,37 @@ addresses. A value can use other values and whole table columns
 (`=SUM(sales[revenue]) * tax_rate`), and values recompute through the same DAG as
 tables. Each value can be pinned to the board as a large number tile. Names follow
 section 7.2.
+
+### 7.6 Board functions
+
+The user's own functions, defined in a dialog (toolbar **Functions**): a name, typed
+variables (number, text, true/false, date or any) and a body written as a normal
+formula in which the variables are the `[columns]`:
+
+    CLÁSSICO(t: number, Rinf: number, k: number) = [Rinf] * (1 - EXP(-[k] * [t]))
+
+They are called like built-in functions, in UPPERCASE, and table columns, values or
+any expression fill the variables: `=CLÁSSICO([t (min)], clássico[Rinf], clássico[k])`.
+- The body can only use its variables, constants and other functions (no table or
+  value names), so a function is pure and has no lineage of its own. Calling itself,
+  directly or not, is refused.
+- Calls are checked when written: the number of arguments, and the type of each
+  argument whose type is known (a literal or a column).
+- The compiler writes the body out in place, with the arguments substituted, so the
+  result type (column or single value) follows the arguments, and exported scripts need
+  no extra code (they list the functions in a comment).
+- Functions are board state with undo, saved in `board.json`. Renaming a function or
+  its variables updates every formula that uses it; editing one recomputes them; a
+  function in use cannot be deleted.
+
+### 7.7 One-row tables as values
+
+A column of another table used next to the current table's columns (or next to a
+third table's) stands for a single value, and that table must have exactly one row. A
+small blank table of parameters is therefore usable directly: `=[x] * params[k]`.
+A formula that is only such a column (`=params[k]`) is also a single value, in a calc
+card too. When the table has more rows the formula reports it when it runs, suggesting
+an aggregate such as `FIRST` or `SUM`. (Earlier, any such use was refused.)
 
 ## 8. Table card features (first slice)
 
@@ -394,6 +426,33 @@ section 7.2.
   (id vars, value vars), group-by (keys, aggregations per column), join (two tables, key
   columns, inner/left/right/outer, suffixes, with a preview of the match count), concat,
   transpose. Each creates a linked card placed to the right of its source.
+
+### 8.1 Blank tables
+
+**New blank table** asks for a name, the number of rows and the columns with their
+types (decimal by default), and creates an empty source table to type or paste into.
+
+### 8.2 Solver
+
+Like the spreadsheet Solver: change the cells of tables to minimise, maximise or reach
+a target for one calc value (the objective).
+- **Variables:** every row of chosen number columns of source tables the objective
+  depends on (the dialog lists only those), each with optional lower and upper bounds.
+  Derived tables and formula columns cannot be variables. One-row blank tables are
+  ticked by default.
+- **Constraints:** other calc values `<=`, `>=` or `=` a number.
+- **Methods (SciPy):** automatic (L-BFGS-B, or SLSQP with constraints, with a Powell
+  fallback), Nelder–Mead, Powell, SLSQP, and differential evolution (global, needs
+  bounds on every variable). A time limit stops the search and keeps the best values.
+- **Independent parts:** when the objective is a plain sum of calc values
+  (`=a + b + c`), there are no constraints, and each variable table feeds only one
+  term, each term is optimised on its own: same optimum, faster, and a kink in one
+  term (a square root reaching zero) no longer stalls the others.
+- **Speed:** each try writes the trial values without logging an edit and recomputes
+  only the formulas between the changed tables and the objective.
+- **Result:** the best values are written as one ordinary cell edit per table, so the
+  change log shows them and Undo restores the old values. Setups can be saved with the
+  board, with the last result.
 
 ## 9. Plot cards
 
@@ -478,8 +537,9 @@ The icon combines a DAG with tables: small table tiles as the nodes, joined by e
 
 ## 11. Files
 
-- **Board file `.spreadtables`:** a zip archive containing
-  - `board.json`: schema version, cards, positions, recipes, formulas, view state, formats and plot specs
+- **Board file `.stb`** (early boards used `.spreadtables`, which still opens): a zip archive containing
+  - `board.json`: schema version, cards, positions, recipes, formulas, view state, formats and plot
+    specs, plus the board functions and saved solver setups
   - `data/<card_id>/base.parquet`: each source table exactly as imported, with its
     stable `_row` labels (Parquet is used internally only, because it is fast and keeps
     the types)

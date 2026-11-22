@@ -172,66 +172,133 @@ def run(board, setup: dict) -> dict:
     goal, target = setup["goal"], setup["target"]
     t0 = time.perf_counter()
     deadline = t0 + setup["max_seconds"]
-    state = {"evals": 0, "best": None, "best_x": None, "last_report": 0.0, "cache": {}}
-
-    def values_at(x: np.ndarray) -> tuple[float, list[float]]:
-        key = x.tobytes()
-        if key in state["cache"]:
-            return state["cache"][key]
-        if time.perf_counter() > deadline:
-            raise _Stop()
-        i = 0
-        for c, _cols, names, rows in blocks:
-            df = originals[c.id].copy(deep=False)
-            for name in names:
-                df[name] = pd.Series(np.asarray(x[i:i + len(rows)], dtype="float64"), index=df.index)
-                i += len(rows)
-            c.edited = df
-            board.mark_dirty(c.id)
-        board.recompute(only_upto=oc.id)
-        for k in setup["constraints"]:
-            board.ensure_fresh(k["card"])
-        obj = _read(board, oc.id, ovid)
-        cons = [_read(board, k["card"], k["value"]) for k in setup["constraints"]]
-        state["evals"] += 1
-        out = (obj, cons)
-        if len(state["cache"]) > 20000:
-            state["cache"].clear()
-        state["cache"][key] = out
-        ok = math.isfinite(obj) and all(_satisfied(k, v) for k, v in zip(setup["constraints"], cons))
-        if ok and (state["best"] is None or _score(obj, goal, target) < _score(state["best"], goal, target)):
-            state["best"], state["best_x"] = obj, x.copy()
-        now = time.perf_counter()
-        if now - state["last_report"] > 0.25:
-            state["last_report"] = now
-            best = "…" if state["best"] is None else f"{state['best']:.6g}"
-            board.on_progress(oc.id, f"Solving: {state['evals']} tries, {oname} = {best}")
-        return out
-
-    def fun(x):
-        obj, _ = values_at(np.asarray(x, dtype="float64"))
-        s = _score(obj, goal, target)
-        return s if math.isfinite(s) else 1e30
-
+    board.recompute()
     before = _read(board, oc.id, ovid)
-    status, message = "ok", ""
+    span: dict[str, tuple[int, int]] = {}
+    pos = 0
+    for c, _cols, names, rows in blocks:
+        span[c.id] = (pos, pos + len(rows) * len(names))
+        pos = span[c.id][1]
+    xcur = np.array(x0, dtype="float64")
+    written: dict[str, np.ndarray] = {}
+    counters = {"evals": 0, "last_report": 0.0}
+
+    def plan(targets: list[tuple]):
+        """Only the formulas between the variables and the targets run on each try, and only
+        those downstream of the tables whose values changed (a numerical gradient changes
+        one cell at a time)."""
+        needed = set(targets)
+        for tn in targets:
+            needed |= board.node_ancestors(tn)
+        order = [nd for nd in board.node_order() if nd in needed and nd[0] != "card"]
+        downstream = {}
+        for c, *_ in blocks:
+            src = ("b", c.id)
+            downstream[c.id] = {nd for nd in needed if nd == src or src in board.node_ancestors(nd)}
+        return order, downstream
+
+    def write(x: np.ndarray, order, downstream) -> None:
+        todo: set = set()
+        for c, _cols, names, rows in blocks:
+            a, b = span[c.id]
+            seg = x[a:b]
+            if c.id in written and np.array_equal(seg, written[c.id]):
+                continue
+            written[c.id] = seg.copy()
+            df = originals[c.id].copy(deep=False)
+            for j, name in enumerate(names):
+                df[name] = pd.Series(np.asarray(seg[j * len(rows):(j + 1) * len(rows)], dtype="float64"),
+                                     index=df.index)
+            c.edited = df
+            todo |= downstream[c.id]
+        for nd in order:
+            if nd in todo:
+                board._compute_node(nd)
+
+    def optimise(obj_node: tuple, part_tables: list[str], constraints: list[dict], label: str):
+        """Optimise the cells of `part_tables` for one objective; updates xcur with the best
+        values. Returns (found, status, message)."""
+        ocard, ovalue = obj_node[1], obj_node[2]
+        vname = board.cards[ocard].value(ovalue)["name"]
+        order, downstream = plan([obj_node] + [("v", k["card"], k["value"]) for k in constraints])
+        idx = np.concatenate([np.arange(*span[t]) for t in part_tables])
+        cache: dict = {}
+        best = {"obj": None, "z": None}
+
+        def values_at(z: np.ndarray) -> tuple[float, list[float]]:
+            key = z.tobytes()
+            if key in cache:
+                return cache[key]
+            if time.perf_counter() > deadline:
+                raise _Stop()
+            x = xcur.copy()
+            x[idx] = z
+            write(x, order, downstream)
+            obj = _read(board, ocard, ovalue)
+            cons = [_read(board, k["card"], k["value"]) for k in constraints]
+            counters["evals"] += 1
+            if len(cache) > 20000:
+                cache.clear()
+            cache[key] = (obj, cons)
+            ok = math.isfinite(obj) and all(_satisfied(k, v) for k, v in zip(constraints, cons))
+            if ok and (best["obj"] is None or _score(obj, goal, target) < _score(best["obj"], goal, target)):
+                best["obj"], best["z"] = obj, z.copy()
+            now = time.perf_counter()
+            if now - counters["last_report"] > 0.25:
+                counters["last_report"] = now
+                shown = "…" if best["obj"] is None else f"{best['obj']:.6g}"
+                board.on_progress(oc.id, f"Solving{label}: {counters['evals']} tries, {vname} = {shown}")
+            return cache[key]
+
+        def fun(z):
+            obj, _ = values_at(np.asarray(z, dtype="float64"))
+            sc = _score(obj, goal, target)
+            return sc if math.isfinite(sc) else 1e30
+
+        st, msg = "ok", ""
+        try:
+            res = _minimize(fun, values_at, xcur[idx].copy(), [lo[i] for i in idx], [hi[i] for i in idx],
+                            {**setup, "constraints": constraints})
+            msg = _message(res)
+            if not getattr(res, "success", True):
+                st = "warning"
+        except _Stop:
+            st, msg = "stopped", f"Stopped after {setup['max_seconds']:g} s; the best values found are kept."
+        if best["z"] is not None:
+            xcur[idx] = best["z"]
+        return best["z"] is not None, st, msg
+
+    parts = None
+    if goal in ("min", "max") and not setup["constraints"]:
+        parts = _independent_parts(board, oc, ovid, list(tables))
+    status, message, found_any = "ok", "", False
     try:
-        res = _minimize(fun, values_at, np.array(x0, dtype="float64"), lo, hi, setup)
-        message = _message(res)
-        if not getattr(res, "success", True):
-            status = "warning"
-    except _Stop:
-        status, message = "stopped", f"Stopped after {setup['max_seconds']:g} s; the best values found are kept."
+        if parts:
+            notes = []
+            for k, (node, part_tables) in enumerate(parts):
+                found, st, msg = optimise(node, part_tables, [], f" {k + 1}/{len(parts)}")
+                found_any |= found
+                if st != "ok" and status != "stopped":
+                    status = st
+                if st != "ok":
+                    notes.append(f"{board.cards[node[1]].value(node[2])['name']}: {msg}")
+                if st == "stopped":
+                    break
+            message = (f"“{oname}” is a sum of {len(parts)} parts that depend on different tables, so each part "
+                       "was solved on its own. " + " ".join(notes)).strip()
+        else:
+            found_any, status, message = optimise(("v", oc.id, ovid), list(tables), setup["constraints"], "")
     finally:
         for c, *_ in blocks:
             c.edited = originals[c.id]
             board.mark_dirty(c.id)
 
-    if state["best_x"] is None:
+    if not found_any:
         board.recompute()
         raise SolverError(f"No values were found where “{oname}” could be computed"
                           + (" and the constraints hold." if setup["constraints"] else ".")
                           + " Try other starting values or bounds.")
+    state = {"evals": counters["evals"], "best_x": xcur}
     best_x = state["best_x"]
     # write the best values as ordinary edits (one per table)
     i = 0
@@ -250,6 +317,41 @@ def run(board, setup: dict) -> dict:
     return {"status": status, "message": message, "before": _json_num(before), "after": _json_num(after),
             "evaluations": state["evals"], "seconds": round(time.perf_counter() - t0, 2), "changed": changed,
             "objective": oname}
+
+
+def _independent_parts(board, oc, ovid: str, var_tables: list[str]):
+    """When the objective is a plain sum of calc values (a + b + c) and each variable table
+    feeds only one of them, minimising (or maximising) each term on its own gives the same
+    answer, faster and more reliably: a kink in one term (a square root reaching zero, say)
+    no longer stalls the search for the others. Returns [(value node, [tables])] or None."""
+    ast = oc.value(ovid).get("ast")
+    terms: list[dict] = []
+
+    def flat(n: dict) -> bool:
+        if n["t"] == "paren":
+            return flat(n["a"])
+        if n["t"] == "bin" and n["op"] == "+":
+            return flat(n["a"]) and flat(n["b"])
+        if n["t"] == "val":
+            terms.append(n)
+            return True
+        return False
+
+    if not ast or not flat(ast) or len(terms) < 2:
+        return None
+    parts, seen = [], set()
+    for term in terms:
+        node = ("v", term["card"], term["vid"])
+        anc = board.node_ancestors(node)
+        tabs = [t for t in var_tables if ("b", t) in anc]
+        if set(tabs) & seen:
+            return None
+        seen |= set(tabs)
+        if tabs:
+            parts.append((node, tabs))
+    if seen != set(var_tables) or len(parts) < 2:
+        return None
+    return parts
 
 
 def _read(board, cid: str, vid: str) -> float:
@@ -328,7 +430,8 @@ def _minimize(fun, values_at, x0, lo, hi, setup):
             # derivative-free method from the better of the two points
             start = res.x if math.isfinite(res.fun) else x0
             res2 = optimize.minimize(fun, start, method="Powell", bounds=bounds if has_bounds else None,
-                                     options={"maxiter": 20000, "xtol": 1e-10, "ftol": 1e-12})
+                                     options={"maxiter": 20000, "maxfev": 600 * len(x0) + 400,
+                                              "xtol": 1e-10, "ftol": 1e-12})
             if res2.fun <= res.fun:
                 res = res2
         return res

@@ -341,6 +341,7 @@ export function SolverDialog({ objective, solver }: { objective?: { card: string
     return emptySetup(objective ?? (first ? { card: first.card, value: first.id } : undefined));
   });
   const [cands, setCands] = useState<Candidate[] | null>(null);
+  const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SolverResult | null>(setup.last ?? null);
   const set = (p: Partial<SolverSetup>) => setSetup((s) => ({ ...s, ...p }));
@@ -359,10 +360,10 @@ export function SolverDialog({ objective, solver }: { objective?: { card: string
       .then((c) => {
         if (!live) return;
         setCands(c);
-        // a fresh setup starts with the blank (parameter) tables selected
+        // a fresh setup starts with the one-row blank tables (parameters) selected
         setSetup((s) => {
           if (s.variables.length || s.id) return s;
-          const vars: SolverVar[] = c.filter((t) => t.blank && t.rows <= 50).flatMap((t) => t.columns.filter((x) => x.kind === "float").map((x) => ({ card: t.card, col: x.id, lo: null, hi: null })));
+          const vars: SolverVar[] = c.filter((t) => t.blank && t.rows === 1).flatMap((t) => t.columns.filter((x) => x.kind === "float").map((x) => ({ card: t.card, col: x.id, lo: null, hi: null })));
           return { ...s, variables: vars };
         });
       })
@@ -370,7 +371,7 @@ export function SolverDialog({ objective, solver }: { objective?: { card: string
     return () => {
       live = false;
     };
-  }, [objKey]);
+  }, [objKey, refresh]);
 
   const varOf = (card: string, col: string) => setup.variables.find((v) => v.card === card && v.col === col);
   const toggleVar = (card: string, col: string) =>
@@ -401,6 +402,7 @@ export function SolverDialog({ objective, solver }: { objective?: { card: string
     const r = await cmd<SolverResult>("run_solver", id ? { solver: id } : { setup: payload() });
     setBusy(false);
     if (r) setResult(r);
+    setRefresh((n) => n + 1);
   };
   const remove = async () => {
     if (!setup.id) return;

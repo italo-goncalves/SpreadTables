@@ -1,6 +1,6 @@
 // Development smoke test: walks the interface like a user clicking everything and
 // reports failures. Run in the browser console of the dev build:
-//   const m = await import("/src/dev/smoke.ts"); await m.runSmoke("/path/to/demo.spreadtables")
+//   const m = await import("/src/dev/smoke.ts"); await m.runSmoke("/path/to/demo.stb")
 // It changes the board (and closes without saving); it never deletes files.
 import { columnMenu, rowMenu } from "../components/menus";
 import { tableMenu } from "../components/Cards";

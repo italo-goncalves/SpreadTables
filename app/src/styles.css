@@ -82,6 +82,7 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid transparent; background: transparent; cursor: pointer; color: var(--st-text); white-space: nowrap; }
 .btn:hover:not(:disabled) { background: var(--st-surface-2); border-color: var(--st-line); }
 .btn:disabled { color: var(--st-faint); cursor: default; }
+.btn.primary:disabled, .btn.danger:disabled { opacity: 0.4; }
 .btn.icon { width: 28px; padding: 0; justify-content: center; }
 .btn.primary { background: var(--st-green); color: #0b1a12; font-weight: 600; }
 :root[data-theme="light"] .btn.primary { color: #fff; }

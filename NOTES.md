@@ -55,10 +55,10 @@ spec, the spec is not yet updated; this file is the record.
 - Implemented as specified: brackets for columns, bare or braced board names, UPPERCASE
   functions, lowercase keywords, `??`, `&`, `in (...)`, `by=` for grouped aggregates and
   window functions. The Python and TypeScript lexers share one fixture file.
-- **Columns of another table** can only be used inside an aggregate or `LOOKUP`; using one
-  element-wise is refused, because its rows do not line up with the current table. The
-  SPEC example `[unit price] * {fx rates}[usd]` is therefore not valid; `SUM({fx rates}[usd])`
-  is.
+- **Columns of another table** are used inside an aggregate or `LOOKUP`, or, when that
+  table has exactly one row, as a single value (SPEC 7.7, added for parameter tables
+  and the solver). Using a longer column element-wise fails when the formula runs, with
+  a message that says so.
 - `WEEKDAY` is ISO (Monday = 1). `MID`, `SPLIT` are 1-based like spreadsheets.
   `COUNT` counts non-missing values, `COUNTA` counts rows.
 - Static type checking is limited to syntax, names and arity; type errors (for example
@@ -182,9 +182,45 @@ run it from the browser console of the dev build). Fixed:
 Pasting from the system clipboard was checked by hand in the desktop app (the test
 browser blocks clipboard writes); copy and paste use Glide's own handlers.
 
+## Board functions, solver and .stb (2026-11-22, evening)
+
+- **File extension:** boards are saved as `.stb`; `.spreadtables` files still open and
+  keep their extension when saved. `samples/demo.spreadtables` became `samples/demo.stb`.
+- **Board functions** (SPEC 7.6) are inlined by the compiler rather than defined as
+  Python functions. This keeps result types exact (a function of scalars stays a
+  scalar) and exported scripts self-contained; the cost is that an argument used twice
+  in a body is computed twice. Names are stored in UPPERCASE because the lexer reads
+  any word followed by `(` as a function.
+- **Solver** (SPEC 8.2) uses SciPy, now a kernel dependency. It runs on the kernel
+  thread, so the interface waits for it (progress shows on the objective's card and in
+  the dialog); the time limit (60 s by default) bounds that. Up to 2,000 cells.
+- **Gradient methods and symmetric starts:** with the flotation spreadsheet's starting
+  values (all 0.5), the Kelsall model has kf = ks, a saddle point where the gradient in
+  φ is exactly zero, so a gradient solver (Excel's GRG too) never moves φ. The converted
+  board starts kf = 1 and ks = 0.1.
+- **Separable objectives:** fitting all five models at once through the sum of their
+  RMSEs stalled (gamma stopped at RMSE 0.0132 instead of 0.0049) because the Kelsall
+  RMSE reaches zero, where the square root has a kink. Solving each term of a sum on its
+  own (SPEC 8.2) found the best fit in 1,208 tries and 4 s instead of 4,700 tries and
+  20 s.
+- **Converted spreadsheet:** `kernel/scripts/make_flotation.py` turns
+  `cinética de flotação.xlsx` (data, five models drawn as equation pictures, Solver
+  cost cell) into `samples/cinética de flotação.stb`: data table, five one-row
+  parameter tables, five board functions, an RMSE calc card with the cost function, the
+  0 to 30 min comparison table and plot, and a saved solver setup. Parameters start at
+  the sheet's 0.5 (Kelsall as above); press Solve. Fitted: classical R∞ 0.796, k 0.515;
+  Klimpel 0.874, 1.073; Kelsall R∞ 1, φ 0.286, kf 0.6, ks 0.0305 (RMSE ≈ 0: the data
+  look generated from this model); gamma 0.825, λ 5.71, P 3.23; mixed 0.922, k 1.60.
+- **Line plots** can draw chosen series as points only (measured data next to curves).
+- **Disabled primary buttons** looked enabled (only the text colour changed); they are
+  now dimmed.
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.
 - Undo history is lost when a board is reopened (by design for now).
 - Plots of more than 20,000 points are sampled; aggregated marks are computed exactly.
 - Only Linux was built and tested.
+- The solver cannot be interrupted except by its time limit, and handles bounds and
+  calc-value constraints only (no integer variables).
+- Board functions cannot have optional arguments or named arguments.

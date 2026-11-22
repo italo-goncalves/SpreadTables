@@ -12,7 +12,9 @@ readable pandas script.
 - `kernel/`: the Python package `spreadtables_kernel` (pandas, the formula language,
   the edit log, recipes, file formats) with its tests.
 - `app/`: the React interface and the Tauri desktop shell (`app/src-tauri`).
-- `samples/`: MPG and Iris, and `demo.spreadtables`, a board built from them.
+- `samples/`: MPG and Iris, and `demo.stb`, a board built from them;
+  `cinética de flotação.stb`, a flotation kinetics spreadsheet converted to a board
+  (board functions for five models, parameter tables and a solver setup).
 
 ## Run it
 
@@ -48,7 +50,7 @@ cd app && npm run kernel
 cd app && npm run dev
 ```
 
-Then open http://127.0.0.1:5183. Open `samples/demo.spreadtables` from the toolbar to see
+Then open http://127.0.0.1:5183. Open `samples/demo.stb` from the toolbar to see
 a finished board.
 
 ## Test
@@ -75,7 +77,14 @@ cd app && npm test
   turns it into an editable table.
 - **Formulas**: add a formula column (`=ROUND([mpg] * 0.425, 2)`), or a calc card of named
   values (`mean mpg = MEAN(mpg[mpg])`) that any formula can use (`[mpg] > {mean mpg}`).
+- **Functions**: define your own (`FIRST_ORDER(t, Rinf, k) = [Rinf] * (1 - EXP(-[k] * [t]))`)
+  with typed variables, and call them in any formula with columns filling the variables.
+- **Blank tables** with typed columns. A one-row table works as a set of parameters:
+  `=[x] * params[k]` uses its value.
+- **Solver**: minimise, maximise or reach a target for a calc value by changing the
+  number cells of tables it depends on, with bounds and constraints. The result is one
+  undoable edit.
 - **Plot** a table from its card; choose mark and columns in the inspector. Hover a
   series to see which columns it comes from.
-- **Save** the board as a `.spreadtables` file (`Ctrl S`), or export tables to CSV/XLSX
+- **Save** the board as a `.stb` file (`Ctrl S`), or export tables to CSV/XLSX
   and the whole board to a `.py` script.

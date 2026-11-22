@@ -213,7 +213,7 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
       </div>
       {!compact && (
         <div className={`fx-msg ${err ? "err" : "ok"}`}>
-          {err ? err.message : check?.ok ? `pandas: ${check.code}` : " "}
+          {err ? err.message : check?.ok ? (check.code ? `pandas: ${check.code}` : "✓ The formula is valid.") : " "}
         </div>
       )}
       {compact && err && <div className="fx-msg err">{err.message}</div>}

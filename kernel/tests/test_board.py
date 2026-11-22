@@ -302,7 +302,7 @@ def test_script_export_reproduces_tables(board, mpg, iris, tmp_path):
 def test_save_load_roundtrip(board, mpg, iris, tmp_path):
     g, p = _build_complex_board(board, mpg, iris)
     board.command("sort", {"card": mpg, "keys": [[col(board, mpg, "weight"), True]]})
-    path = str(tmp_path / "x.spreadtables")
+    path = str(tmp_path / "x.stb")
     persist.save(board, path)
     b2 = Board()
     persist.load(path, b2)

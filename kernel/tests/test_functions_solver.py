@@ -220,3 +220,28 @@ def test_check_function_body():
     assert ok["ok"] and ok["canonical"] == "=[a] * 2"
     bad = k.m_check_formula("=[b]", params=[{"name": "a", "kind": "number"}], name="dbl")
     assert not bad["ok"] and "not a variable" in bad["error"]["message"]
+
+
+def test_solver_splits_a_sum_of_independent_parts():
+    b = Board()
+    data = cmd(b, "new_table", name="d", rows=7, columns=[{"name": "t", "kind": "float"}, {"name": "R", "kind": "float"}],
+               data={"t": T, "R": R})["card"]
+    ps = []
+    for name, start in (("a", 0.5), ("g", 0.5)):
+        ps.append(cmd(b, "new_table", name=name, rows=1, columns=[{"name": "Rinf", "kind": "float"},
+                                                                   {"name": "k", "kind": "float"}],
+                      data={"Rinf": [start], "k": [start]})["card"])
+    cmd(b, "add_formula_column", card=data, name="ma", text="=a[Rinf] * (1 - EXP(-a[k] * [t]))")
+    cmd(b, "add_formula_column", card=data, name="mg", text="=g[Rinf] * (1 - 1 / (1 + [t] / g[k]))")
+    calc = cmd(b, "new_calc_card", name="c")["card"]
+    cmd(b, "add_calc_value", card=calc, name="ea", text="=SQRT(MEAN((d[R] - d[ma]) ^ 2))")
+    cmd(b, "add_calc_value", card=calc, name="eg", text="=SQRT(MEAN((d[R] - d[mg]) ^ 2))")
+    tot = cmd(b, "add_calc_value", card=calc, name="total", text="=ea + eg")["value"]
+    variables = [{"card": p, "col": c, "lo": 1e-6} for p in ps for c in ("k1", "k2")]
+    res = cmd(b, "run_solver", setup={"objective": {"card": calc, "value": tot}, "variables": variables})
+    assert "2 parts" in res["message"]
+    assert res["after"] == pytest.approx(0.012483 + 0.014416, abs=2e-5)
+    # with a constraint the sum is solved as a whole
+    res = cmd(b, "run_solver", setup={"objective": {"card": calc, "value": tot}, "variables": variables,
+                                      "constraints": [{"card": calc, "value": tot, "op": ">=", "rhs": 0}]})
+    assert "parts" not in res["message"]

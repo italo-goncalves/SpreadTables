@@ -1,4 +1,4 @@
-"""Build samples/demo.spreadtables from the MPG and Iris samples.
+"""Build samples/demo.stb from the MPG and Iris samples.
 
 Run from the repository root:  kernel/.venv/bin/python kernel/scripts/make_demo.py
 """
@@ -72,7 +72,7 @@ def main() -> None:
                          "mpg trend": (1380, 470), "petal length": (1380, 900), "kpis": (40, 1080)}.items():
         names[name].x, names[name].y = x, y
     names["kpis"].h = 200
-    out = os.path.join(ROOT, "samples", "demo.spreadtables")
+    out = os.path.join(ROOT, "samples", "demo.stb")
     persist.save(b, out)
     print("wrote", out, "with", len(b.cards), "cards")
 
