@@ -246,10 +246,10 @@ def convert(s: pd.Series, kind: str, fmt: str | None = None) -> pd.Series:
     if kind == "int":
         return pd.to_numeric(s, errors="coerce").round().astype("Int64")
     if kind == "bool":
-        if kind_of(s) == "text":
-            m = s.str.lower().map({"true": True, "false": False, "yes": True, "no": False, "1": True, "0": False})
-            return m.astype("boolean")
-        return s.astype("boolean")
+        if kind_of(s) == "date":
+            raise EditError("Dates cannot be turned into true/false.")
+        from .helpers import to_bool
+        return to_bool(s)
     if kind == "date":
         return pd.to_datetime(s, errors="coerce", format=fmt)
     raise EditError(f"Unknown type {kind}.")
@@ -261,7 +261,7 @@ def convert_code(name: str, kind: str, fmt: str | None = None) -> str:
         "text": f"{c} = {c}.astype('str').where({c}.notna())",
         "float": f"{c} = pd.to_numeric({c}, errors='coerce').astype('float64')",
         "int": f"{c} = pd.to_numeric({c}, errors='coerce').round().astype('Int64')",
-        "bool": f"{c} = {c}.astype('boolean')",
+        "bool": f"{c} = to_bool({c})",
         "date": f"{c} = pd.to_datetime({c}, errors='coerce'" + (f", format={fmt!r})" if fmt else ")"),
     }[kind]
 

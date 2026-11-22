@@ -340,7 +340,8 @@ def test_protocol_roundtrip(tmp_path):
     h, _ = call("check_formula", text="=[nope]", card=card)
     assert not h["result"]["ok"]
     h, _ = call("run_code", code="iris.shape")
-    assert h["result"]["value"] == "(150, 5)"
+    assert "(150, 5)" in (h["result"]["stdout"] + (h["result"]["value"] or ""))
+    assert h["result"]["stdout"].count("(150, 5)") + (h["result"]["value"] or "").count("(150, 5)") == 1
     h, _ = call("export_script")
     assert "iris = df" in h["result"]["text"]
 
@@ -405,3 +406,35 @@ def test_viewport_digits(board, mpg):
     assert pa.ipc.open_stream(_io.BytesIO(buf)).read_all().column(k).to_pylist()[0] == "6"
     _m, buf = analysis.viewport(board, mpg, 4, 5, [k], 8)
     assert pa.ipc.open_stream(_io.BytesIO(buf)).read_all().column(k).to_pylist()[0] == "5.6666667"
+
+
+def test_plot_follows_a_new_input_table(board, mpg, iris):
+    r = board.command("new_plot", {"card": mpg, "spec": {"mark": "point", "x": col(board, mpg, "weight"),
+                                                         "y": [col(board, mpg, "mpg")]}})
+    board.command("set_plot_input", {"card": r["card"], "input": iris})
+    spec = board.cards[r["card"]].spec
+    assert spec["x"] in board.cards[iris].cols.ids() and all(y in board.cards[iris].cols.ids() for y in spec["y"])
+    assert len(plots.plot_data(board, r["card"])["rows"]) == 150
+    # a table with the same column names keeps the choice
+    d = board.command("dedupe", {"card": mpg, "subset": [col(board, mpg, "origin")]})
+    board.command("set_plot_input", {"card": r["card"], "input": mpg})
+    board.command("edit_plot", {"card": r["card"], "spec": {"x": col(board, mpg, "weight"), "y": [col(board, mpg, "mpg")]}})
+    board.command("set_plot_input", {"card": r["card"], "input": d["card"]})
+    spec = board.cards[r["card"]].spec
+    assert board.cards[d["card"]].cols.name(spec["x"]) == "weight"
+
+
+def test_bool_conversion_and_friendly_errors(board, mpg, tmp_path):
+    k = col(board, mpg, "cylinders")
+    board.command("retype_column", {"card": mpg, "col": k, "kind": "bool"})
+    board.recompute()
+    assert board.cards[mpg].df["cylinders"].all()
+    board.command("delete_rows", {"card": mpg, "rows": [0, 1]})
+    with pytest.raises(CommandError, match="no longer exist"):
+        board.command("clear_cells", {"card": mpg, "rows": [0, 1], "cols": [k]})
+    with pytest.raises(CommandError, match="text function"):
+        board.command("add_formula_column", {"card": mpg, "name": "u", "text": "=UPPER([mpg])"})
+    path = str(tmp_path / "s.py")
+    script.export(board, path)
+    ns = runpy.run_path(path)
+    assert ns["mpg"]["cylinders"].all()

@@ -47,6 +47,20 @@ def summary(df):
     return out.reindex(columns=[c for c in cols if c in out.columns])
 
 
-HELPERS = {"flat_columns": flat_columns, "summary": summary}
+def to_bool(s):
+    """Convert a column to true/false: numbers are true when not zero; text accepts
+    true/false, yes/no, y/n, t/f, 1/0 (and Portuguese sim/não, verdadeiro/falso); anything
+    else becomes missing."""
+    if pd.api.types.is_bool_dtype(s.dtype):
+        return s.astype("boolean")
+    if pd.api.types.is_numeric_dtype(s.dtype):
+        return (s != 0).astype("boolean").mask(s.isna())
+    words = {"true": True, "false": False, "yes": True, "no": False, "y": True, "n": False, "t": True,
+             "f": False, "1": True, "0": False, "sim": True, "não": False, "nao": False,
+             "verdadeiro": True, "falso": False}
+    return s.astype("str").str.strip().str.lower().map(words).astype("boolean").mask(s.isna())
+
+
+HELPERS = {"flat_columns": flat_columns, "summary": summary, "to_bool": to_bool}
 
 _ = np  # keep numpy imported for helpers that may need it

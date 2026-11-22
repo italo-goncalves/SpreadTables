@@ -91,7 +91,7 @@ export function buildSpec(d: any, spec: PlotSpec, theme: string) {
   if (d.mark === "bar" && d.series?.length > 1) enc.xOffset = { field: "series" };
   if (colorEnc) enc.color = colorEnc;
   // hovering a series (mark or legend entry) selects it: the board highlights its column
-  const multi = colorEnc?.field === "series";
+  const multi = colorEnc?.field === "series" && d.mark !== "box"; // box plots cannot carry a point selection
   const params = multi
     ? [{ name: "hl", select: { type: "point", fields: ["series"], on: "pointerover", clear: "pointerout" }, bind: { legend: "pointerover" } }]
     : undefined;

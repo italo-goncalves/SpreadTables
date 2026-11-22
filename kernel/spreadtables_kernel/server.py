@@ -296,7 +296,9 @@ class Kernel:
         buf_out, buf_err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
             res = shell.run_cell(code, store_history=True)
-        value = None if res.result is None else repr(res.result)[:5000]
+        out = buf_out.getvalue()
+        # IPython already printed "Out[n]: ..." for expression results; do not repeat it
+        value = None if res.result is None or "Out[" in out else repr(res.result)[:5000]
         err = None
         if res.error_in_exec is not None:
             err = f"{type(res.error_in_exec).__name__}: {res.error_in_exec}"

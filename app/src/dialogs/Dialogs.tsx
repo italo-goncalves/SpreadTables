@@ -84,7 +84,7 @@ export function ImportDialog({ path }: { path: string }) {
         setInfo(r);
         setSheet(r.sheet ?? null);
         setDelim(r.delimiter ?? null);
-        setName(r.name);
+        setName(r.format === "excel" && r.sheets?.length > 1 ? `${r.name} ${r.sheet}` : r.name);
       })
       .catch((e) => {
         reportError(e);
@@ -134,7 +134,15 @@ export function ImportDialog({ path }: { path: string }) {
             {info.format === "excel" ? (
               <div className="field">
                 <label>Sheet</label>
-                <select className="input" value={sheet ?? ""} onChange={(e) => setSheet(e.target.value)}>
+                <select
+                  className="input"
+                  value={sheet ?? ""}
+                  onChange={(e) => {
+                    // keep the suggested card name in step with the sheet, unless the user typed one
+                    if (name === `${info.name} ${sheet}` || name === info.name) setName(`${info.name} ${e.target.value}`);
+                    setSheet(e.target.value);
+                  }}
+                >
                   {info.sheets.map((s: string) => (
                     <option key={s}>{s}</option>
                   ))}
@@ -301,6 +309,14 @@ export function ReshapeDialog({ op, cardId, edit }: { op: string; cardId: string
       useStore.setState({ selected: res.card });
     }
   };
+
+  // what is still missing before the operation can run (the button stays disabled)
+  const missing =
+    op === "pivot" ? (!columns.length ? "Choose the columns whose values become new columns." : !values.length ? "Choose at least one value column." : null)
+    : op === "group_by" ? (!keys.length ? "Choose at least one column to group by." : null)
+    : op === "join" ? (!right ? "Choose the right table." : !on.length ? "Add at least one pair of key columns." : null)
+    : op === "concat" ? (stack.length < 2 ? "Choose at least two tables." : null)
+    : null;
 
   let body: ReactNode = null;
   if (op === "pivot")
@@ -512,13 +528,13 @@ export function ReshapeDialog({ op, cardId, edit }: { op: string; cardId: string
       }
       foot={
         <>
-          <span className="muted small" style={{ marginRight: "auto" }}>
-            {edit ? "The derived table recomputes with the new settings." : "Creates a new table, linked to its source and kept up to date."}
+          <span className="small" style={{ marginRight: "auto", color: missing ? "var(--st-orange)" : "var(--st-muted)" }}>
+            {missing ?? (edit ? "The derived table recomputes with the new settings." : "Creates a new table, linked to its source and kept up to date.")}
           </span>
           <button className="btn" onClick={close}>
             Cancel
           </button>
-          <button className="btn primary" disabled={busy} onClick={go}>
+          <button className="btn primary" disabled={busy || !!missing} onClick={go}>
             {edit ? "Apply" : "Create table"}
           </button>
         </>
@@ -597,6 +613,10 @@ export function FormatDialog({ cardId, col }: { cardId: string; col?: string }) 
   const [text, setText] = useState("=");
   const [unique, setUnique] = useState(false);
   const [scale, setScale] = useState(["#f8696b", "#ffeb84", "#63be7b"]);
+  const formatMissing =
+    kind === "formula" ? (text.trim().replace(/^=/, "").trim() ? null : "Write a condition, for example =[x] > 5.")
+    : kind === "threshold" ? (value.trim() === "" ? "Enter a value to compare with." : null)
+    : null;
   const go = async () => {
     const num = Number(value);
     const rule: Record<string, unknown> = { kind, col: kind === "formula" && !target ? null : target, color };
@@ -613,10 +633,15 @@ export function FormatDialog({ cardId, col }: { cardId: string; col?: string }) 
       title={`Conditional format · ${meta.name}`}
       foot={
         <>
+          {formatMissing && (
+            <span className="small" style={{ marginRight: "auto", color: "var(--st-orange)" }}>
+              {formatMissing}
+            </span>
+          )}
           <button className="btn" onClick={close}>
             Cancel
           </button>
-          <button className="btn primary" onClick={go}>
+          <button className="btn primary" disabled={!!formatMissing} onClick={go}>
             Add rule
           </button>
         </>

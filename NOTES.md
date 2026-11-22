@@ -156,6 +156,32 @@ are added or removed.
   `kernel/.venv` first, because its path is compiled in for development.
 - The .deb was not installed (that needs sudo).
 
+## Debugging round (2026-11-22)
+
+A click-everything pass, partly by hand and partly with `app/src/dev/smoke.ts` (a dev-only
+script that opens every card, menu, dialog, plot type and preference and reports errors;
+run it from the browser console of the dev build). Fixed:
+
+- **Blank screen on clicking a plot**: the plot inspector read store values that were new
+  arrays on every render, which looped until React gave up. Error boundaries now keep any
+  failure inside its card, panel or dialog, with a *Try again* button.
+- Box and heatmap plots with several series failed (hover selection on a mark that cannot
+  carry one).
+- Pointing a plot at another table kept the old table's columns; they are now matched by
+  name, with sensible defaults otherwise.
+- Changing a number column to true/false failed; one `to_bool` helper now does it in the
+  kernel and in exported scripts.
+- Editing rows that were deleted meanwhile, and runtime formula errors, now give plain
+  messages instead of pandas exceptions.
+- Reshape and format dialogs keep their button disabled, with a hint, until required
+  fields are filled.
+- Lineage edges no longer draw over other cards when their card is selected.
+- Excel imports are named after the chosen sheet; the Python console no longer prints
+  results twice.
+
+Not verified: pasting from the system clipboard (the test browser blocks clipboard
+writes); copy and paste use Glide's own handlers.
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.

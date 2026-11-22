@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { reshape } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
@@ -312,10 +312,16 @@ function TableInspector({ t }: { t: TableMeta }) {
   );
 }
 
+const DEFAULT_MARKS = ["point", "line", "bar", "area", "histogram", "box", "heatmap"];
+
 function PlotInspector({ p }: { p: PlotMeta }) {
   const t = getCard(p.input) as TableMeta | undefined;
-  const tables = useStore((s) => s.board.cards.filter((c): c is TableMeta => c.kind === "table"));
-  const marks = useStore((s) => s.hello?.marks ?? ["point", "line", "bar", "area", "histogram", "box", "heatmap"]);
+  // select stable values from the store and derive here (a selector that builds a new
+  // array each time makes React re-render forever)
+  const cards = useStore((s) => s.board.cards);
+  const tables = useMemo(() => cards.filter((c): c is TableMeta => c.kind === "table"), [cards]);
+  const helloMarks = useStore((s) => s.hello?.marks);
+  const marks = helloMarks ?? DEFAULT_MARKS;
   const set = (spec: Partial<PlotMeta["spec"]>) => cmd("edit_plot", { card: p.id, spec });
   const sel = (v: string | null, on: (v: string | null) => void, none = true) => (
     <select className="input" value={v ?? ""} onChange={(e) => on(e.target.value || null)}>

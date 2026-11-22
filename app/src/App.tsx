@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { importFile, openBoard, saveBoard } from "./actions";
 import { Board } from "./components/Board";
 import { MenuLayer, Palette, StatusBar, Toasts, TopBar } from "./components/Chrome";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Inspector } from "./components/Inspector";
 import { Dialogs } from "./dialogs/Dialogs";
 import { isTauri } from "./kernel/client";
@@ -19,6 +20,8 @@ export default function App() {
   const theme = useStore((s) => s.theme);
   const ks = useStore((s) => s.kernelState);
   const hello = useStore((s) => s.hello);
+  const selected = useStore((s) => s.selected);
+  const dialogKind = useStore((s) => s.dialog?.kind);
   const [kmsg, setKmsg] = useState<{ kind: string; text: string } | null>(null);
   useEffect(() => {
     const h = (e: Event) => setKmsg((e as CustomEvent).detail);
@@ -114,13 +117,23 @@ export default function App() {
     <ReactFlowProvider>
       <div className="app">
         <TopBar />
-        <Board />
-        <Inspector />
+        <ErrorBoundary label="board">
+          <Board />
+        </ErrorBoundary>
+        <ErrorBoundary label="side panel" resetKey={selected}>
+          <Inspector />
+        </ErrorBoundary>
         <StatusBar />
       </div>
-      <Dialogs />
-      <MenuLayer />
-      <Palette />
+      <ErrorBoundary label="dialog" resetKey={dialogKind}>
+        <Dialogs />
+      </ErrorBoundary>
+      <ErrorBoundary label="menu">
+        <MenuLayer />
+      </ErrorBoundary>
+      <ErrorBoundary label="command palette">
+        <Palette />
+      </ErrorBoundary>
       <Toasts />
       {!hello && (
         <div className="splash">

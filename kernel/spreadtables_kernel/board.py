@@ -636,7 +636,7 @@ class Board:
         except F.FormulaError as e:
             f["error"] = e.message
         except Exception as e:  # noqa: BLE001
-            f["error"] = f"{type(e).__name__}: {e}"
+            f["error"] = F.friendly(e)
 
     def _compute_value(self, c: Card, vid: str) -> None:
         if not isinstance(c, CalcCard):
@@ -661,7 +661,7 @@ class Board:
         except F.FormulaError as e:
             v["error"], v["value"] = e.message, None
         except Exception as e:  # noqa: BLE001
-            v["error"], v["value"] = f"{type(e).__name__}: {e}", None
+            v["error"], v["value"] = F.friendly(e), None
 
     def _bring_edits_up_to_date(self, c: TableCard) -> None:
         want = [e["n"] for e in c.edits]
@@ -1008,6 +1008,7 @@ class Board:
         c = self._source(card)
         if len(rows) < 2:
             raise CommandError("Select at least two rows to fill down.")
+        self._check_rows(c, rows)
         first = [E.jsonable(c.edited.at[rows[0], c.edited_cols.name(x)]) for x in cols]
         vals = [list(first) for _ in rows[1:]]
         return self._raw_block(c, rows[1:], cols, vals)
@@ -1016,7 +1017,15 @@ class Board:
         c = self._source(card)
         return self._raw_block(c, rows, cols, [[None] * len(cols) for _ in rows])
 
+    def _check_rows(self, c: TableCard, rows) -> None:
+        if not rows:
+            raise CommandError("Select some rows first.")
+        missing = [r for r in rows if r not in c.edited.index]
+        if missing:
+            raise CommandError("Some of those rows no longer exist.")
+
     def _raw_block(self, c: TableCard, rows, cols, vals) -> dict:
+        self._check_rows(c, rows)
         self._check_plain_cols(c, cols)
         names = [c.edited_cols.name(x) for x in cols]
         prev = [[E.jsonable(c.edited.at[r, n]) for n in names] for r in rows]
@@ -1425,9 +1434,28 @@ class Board:
         return {}
 
     def cmd_set_plot_input(self, card: str, input: str) -> dict:
+        """Point a plot at another table, keeping columns that exist there by name."""
         p = self.card(card)
-        self.table(input)
+        new = self.table(input)
+        old = self.cards.get(p.input) if p.input else None
         self.touch(card)
+
+        def remap(cid):
+            if cid is None or not isinstance(old, TableCard) or cid not in old.cols.ids():
+                return None
+            return new.cols.id(old.cols.name(cid))
+
+        spec = dict(p.spec)
+        spec["x"] = remap(spec.get("x"))
+        spec["y"] = [m for m in (remap(c) for c in spec.get("y", [])) if m]
+        spec["color"] = remap(spec.get("color"))
+        spec["size"] = remap(spec.get("size"))
+        if spec["x"] is None:
+            num = [i for i, _ in new.cols.pairs if new.kind_of(i) in ("int", "float")]
+            spec["x"] = num[0] if num else new.cols.ids()[0]
+            if not spec["y"] and spec.get("mark") not in ("histogram",):
+                spec["y"] = [i for i in num if i != spec["x"]][:1]
+        p.spec = spec
         p.input = input
         self.mark_dirty(card)
         return {}

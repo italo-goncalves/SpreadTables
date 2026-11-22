@@ -98,6 +98,8 @@ def export(board: Board, path: str | None = None) -> tuple[str, dict[str, pd.Dat
         "",
         "HERE = os.path.dirname(os.path.abspath(__file__))",
     ]
+    joined = "\n".join(body)
+    used_helpers |= {name for name in helpers.HELPERS if f"{name}(" in joined}
     for h in sorted(used_helpers):
         head += ["", "", inspect.getsource(helpers.HELPERS[h]).rstrip()]
     text = "\n".join(head + [""] + body) + "\n"

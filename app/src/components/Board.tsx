@@ -242,6 +242,7 @@ export function Board() {
         multiSelectionKeyCode={null}
         nodesConnectable={false}
         elevateNodesOnSelect
+        elevateEdgesOnSelect={false}
         proOptions={{ hideAttribution: true }}
         forceColorMode={theme}
         onlyRenderVisibleElements

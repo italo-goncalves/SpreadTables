@@ -7,6 +7,7 @@ import { kernel } from "../kernel/client";
 import { usePrefs } from "../prefs";
 import { card as getCard, cmd, MenuItem, statsOn, toggleStats, useStore } from "../store";
 import type { CalcMeta, CardMeta, PlotMeta, TableMeta } from "../types";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { I } from "./icons";
 import { buildSpec } from "./plotspec";
 import { TableGrid } from "./TableGrid";
@@ -83,7 +84,11 @@ function Shell({ c, cls, sub, chips, tools, children, menu }: { c: CardMeta; cls
           </button>
         </div>
       </div>
-      <div className="card-body">{children}</div>
+      <div className="card-body">
+        <ErrorBoundary label="card" compact resetKey={c.version}>
+          {children}
+        </ErrorBoundary>
+      </div>
     </div>
     </>
   );
@@ -210,7 +215,7 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
         // (mark or legend entry) narrows the highlight to that series' column
         const all = [c.spec.x, ...(c.spec.y || []), c.spec.color, c.spec.size].filter(Boolean) as string[];
         hostCols.current = all;
-        if (d.series?.length > 1) {
+        if ((spec as any).params?.some((x: any) => x.name === "hl")) {
           try {
             r.view.addSignalListener("hl", (_n: string, v: any) => {
               const raw = v?.series ?? v?.vlPoint?.or?.[0]?.series;

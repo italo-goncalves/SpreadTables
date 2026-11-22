@@ -895,3 +895,19 @@ def evaluate(code: str, ns: dict) -> Any:
     env = {"__builtins__": _SAFE_BUILTINS, "pd": pd, "np": np}
     env.update(ns)
     return eval(code, env)  # noqa: S307 - code comes from our own compiler
+
+
+def friendly(e: Exception) -> str:
+    """A readable message for an error raised while a formula runs."""
+    msg = str(e)
+    if isinstance(e, AttributeError) and ".str accessor" in msg:
+        return "A text function was used on a column that is not text. Convert it first, for example TEXT([column])."
+    if isinstance(e, AttributeError) and ".dt accessor" in msg:
+        return "A date function was used on a column that is not a date. Change the column type to date first."
+    if isinstance(e, TypeError) and ("unsupported operand" in msg or "not supported between" in msg):
+        return "These values cannot be combined this way (for example text with numbers). Check the column types."
+    if isinstance(e, ZeroDivisionError):
+        return "Division by zero."
+    if isinstance(e, (KeyError, NameError)):
+        return f"Something this formula uses is missing: {msg}"
+    return f"{type(e).__name__}: {msg}"
