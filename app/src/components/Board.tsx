@@ -13,6 +13,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useEffect, useMemo, useRef } from "react";
+import { isTauri } from "../kernel/client";
 import { layoutBoard } from "../layout";
 import { usePrefs } from "../prefs";
 import { importFile, newCalc, newTable, openBoard } from "../actions";
@@ -153,9 +154,36 @@ export function Board() {
       rf.setViewport({ x: px - ((px - vp.x) * z) / vp.zoom, y: py - ((py - vp.y) * z) / vp.zoom, zoom: z }, { duration: 120 });
     };
     window.addEventListener("st-zoom", onZoomKey);
+    // desktop: touchpad pinch arrives from the shell (WebKitGTK would otherwise zoom the page)
+    let unPinch: (() => void) | undefined;
+    let base: { zoom: number; x: number; y: number } | null = null;
+    if (isTauri)
+      import("@tauri-apps/api/event").then(async ({ listen }) => {
+        unPinch = await listen<{ phase: string; scale?: number; x?: number; y?: number }>("pinch", (ev) => {
+          const el = wrap.current;
+          if (!el) return;
+          const p = ev.payload;
+          if (p.phase === "begin") {
+            base = rf.getViewport();
+            return;
+          }
+          if (p.phase === "end" || !base) {
+            base = null;
+            return;
+          }
+          const r = el.getBoundingClientRect();
+          const px = (p.x ?? 0) - r.left,
+            py = (p.y ?? 0) - r.top;
+          if (px < 0 || py < 0 || px > r.width || py > r.height) return; // pinch outside the board
+          const k = Math.pow(p.scale ?? 1, usePrefs.getState().zoomSpeed);
+          const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, base.zoom * k));
+          rf.setViewport({ x: px - ((px - base.x) * z) / base.zoom, y: py - ((py - base.y) * z) / base.zoom, zoom: z });
+        });
+      });
     return () => {
       window.removeEventListener("wheel", onWheel, { capture: true } as any);
       window.removeEventListener("st-zoom", onZoomKey);
+      unPinch?.();
     };
   }, [rf]);
 

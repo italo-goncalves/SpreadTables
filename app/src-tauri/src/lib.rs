@@ -208,6 +208,39 @@ fn kernel_restart(app: AppHandle, state: State<'_, Shared>) -> Result<(), String
     spawn_kernel(&app, &shared)
 }
 
+/// WebKitGTK turns a touchpad pinch into page zoom, which would scale the whole interface.
+/// A zoom gesture on the web view's parent, in GTK's capture phase, sees the pinch first,
+/// claims it (so WebKit never zooms) and forwards it to the page, which zooms the board.
+#[cfg(target_os = "linux")]
+fn route_pinch_to_board(app: &tauri::App) {
+    use gtk::prelude::*;
+    let Some(win) = app.get_webview_window("main") else { return };
+    let handle = app.handle().clone();
+    let _ = win.with_webview(move |wv| {
+        let view = wv.inner();
+        let Some(parent) = view.parent() else { return };
+        let gesture = gtk::GestureZoom::new(&parent);
+        gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let h = handle.clone();
+        gesture.connect_begin(move |g, _| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            let (x, y) = g.bounding_box_center().unwrap_or((0.0, 0.0));
+            let _ = h.emit("pinch", serde_json::json!({ "phase": "begin", "scale": 1.0, "x": x, "y": y }));
+        });
+        let h = handle.clone();
+        gesture.connect_scale_changed(move |g, scale| {
+            let (x, y) = g.bounding_box_center().unwrap_or((0.0, 0.0));
+            let _ = h.emit("pinch", serde_json::json!({ "phase": "update", "scale": scale, "x": x, "y": y }));
+        });
+        let h = handle.clone();
+        gesture.connect_end(move |_, _| {
+            let _ = h.emit("pinch", serde_json::json!({ "phase": "end" }));
+        });
+        // GTK 3 does not keep event controllers alive by itself; this one lives as long as the window
+        std::mem::forget(gesture);
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let shared: Shared = Arc::new(Mutex::new(Kernel::default()));
@@ -215,6 +248,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(shared.clone())
         .invoke_handler(tauri::generate_handler![kernel_start, kernel_send, kernel_restart])
+        .setup(|_app| {
+            #[cfg(target_os = "linux")]
+            route_pinch_to_board(_app);
+            Ok(())
+        })
         .build(tauri::generate_context!())
         .expect("error while building SpreadTables");
     app.run(move |_handle, event| {

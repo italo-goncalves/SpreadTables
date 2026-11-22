@@ -96,6 +96,9 @@ spec, the spec is not yet updated; this file is the record.
   whole window: over the board (cards included) they zoom around the pointer; elsewhere
   they do nothing, so the interface itself never scales. `Ctrl +`, `Ctrl −`, `Ctrl 0` zoom
   the board too. The zoom level shows in the status bar (click for 100%).
+  On Linux, WebKitGTK handles a touchpad pinch itself (as page zoom) and never passes it
+  to the page, so the desktop shell attaches a GTK zoom gesture to the web view's parent
+  in the capture phase, claims the pinch and forwards its scale to the board.
 - **Arrange** (toolbar, `Shift L`, palette) runs a layered layout of the lineage graph:
   cycles from formula links are broken, cards are layered by longest path with sources
   pulled next to their children, long links get dummy nodes, layers are ordered by
