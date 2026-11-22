@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import time
 import uuid
 from typing import Any, Callable
@@ -25,6 +26,9 @@ class CommandError(Exception):
 DEFAULT_TABLE_SIZE = (560, 380)
 DEFAULT_PLOT_SIZE = (520, 380)
 DEFAULT_CALC_SIZE = (360, 240)
+
+_FUNC_NAME_RE = re.compile(r"^[^\W\d]\w*$", re.UNICODE)
+BLANK_DTYPES = {"text": "str", "float": "float64", "int": "Int64", "bool": "boolean", "date": "datetime64[ns]"}
 
 
 # =============================================================================
@@ -226,6 +230,11 @@ class Board:
         self.modified = False
         self.namespace_hook: Callable[[dict], None] | None = None
         self.epoch = uuid.uuid4().hex[:12]   # changes whenever a different board is loaded
+        # board-level state (undo keys "@functions" and "@solvers")
+        self.functions: dict[str, dict] = {}   # id -> {"id","name","params","ast","text","doc","next_param"}
+        self.next_func = 0
+        self.solvers: dict[str, dict] = {}     # id -> solver setup (see solver.py)
+        self.next_solver = 0
 
     # ---- lookup --------------------------------------------------------------------
 
@@ -272,6 +281,7 @@ class Board:
         c = self.cards.get(cid)
         if not isinstance(c, TableCard):
             return {}
+        self.ensure_fresh(cid)
         return {n: i for i, n in c.cols.pairs}
 
     def pynames(self) -> dict:
@@ -298,12 +308,27 @@ class Board:
             c = self.cards.get(cid)
             return c.value(vid)["name"] if isinstance(c, CalcCard) else vid
 
+        def coltype(cid, colid):
+            c = card if cid is None else self.cards.get(cid)
+            if not isinstance(c, TableCard) or c.df is None or colid not in c.cols.ids():
+                return None
+            f = next((f for f in c.formulas if f["col"] == colid), None)
+            if f is not None and f.get("error"):
+                return None
+            s = c.df[c.cols.name(colid)]
+            if s.dtype == object and s.isna().all():
+                return None   # not computed yet
+            return E.kind_of(s)
+
         return F.Namer(
             col=(lambda colid: card.cols.name(colid)) if card else (lambda colid: colid),
             card=lambda cid: self.cards[cid].name if cid in self.cards else cid,
             tcol=tcol, value=value,
             pyname=lambda cid: pyn.get(cid, cid),
-            pyvalue=lambda cid, vid: pyn.get((cid, vid), vid))
+            pyvalue=lambda cid, vid: pyn.get((cid, vid), vid),
+            func=lambda fid: self.functions[fid]["name"] if fid in self.functions else "MISSING",
+            fdef=lambda fid: self.functions.get(fid),
+            coltype=coltype)
 
     def scope(self, card: TableCard | None, upto_col: str | None = None) -> F.Scope:
         if card is None:
@@ -703,17 +728,23 @@ class Board:
     def begin(self, label: str) -> None:
         self._tx = {"label": label, "before": {}}
 
+    def _snapshot(self, cid: str):
+        if cid.startswith("@"):
+            return copy.deepcopy(getattr(self, cid[1:]))
+        c = self.cards.get(cid)
+        return c.state() if c else None
+
     def touch(self, cid: str) -> None:
-        """Record a card's state before it is changed (or created: state None)."""
+        """Record a card's state before it is changed (or created: state None). Board-level
+        state uses the keys "@functions" and "@solvers"."""
         if self._tx is not None and cid not in self._tx["before"]:
-            c = self.cards.get(cid)
-            self._tx["before"][cid] = c.state() if c else None
+            self._tx["before"][cid] = self._snapshot(cid)
 
     def commit(self) -> None:
         tx, self._tx = self._tx, None
         if not tx or not tx["before"]:
             return
-        after = {cid: (self.cards[cid].state() if cid in self.cards else None) for cid in tx["before"]}
+        after = {cid: self._snapshot(cid) for cid in tx["before"]}
         self.undo_stack.append((tx["label"], tx["before"], after))
         del self.undo_stack[:-200]
         self.redo_stack.clear()
@@ -726,6 +757,17 @@ class Board:
 
     def _restore(self, states: dict) -> None:
         for cid, st in states.items():
+            if cid == "@functions":
+                before = set(self.functions)
+                changed = {f for f in before | set(st) if self.functions.get(f) != st.get(f)}
+                users = self.function_users(changed)
+                self.functions = copy.deepcopy(st)
+                for u in users | self.function_users(changed):
+                    self.mark_dirty(u)
+                continue
+            if cid == "@solvers":
+                self.solvers = copy.deepcopy(st)
+                continue
             if st is None:
                 self.cards.pop(cid, None)
                 self.dirty.discard(cid)
@@ -819,10 +861,32 @@ class Board:
         self.mark_dirty(cid)
         return c
 
-    def cmd_new_table(self, name: str = "", rows: int = 10, cols: int = 3, x=None, y=None) -> dict:
-        df = pd.DataFrame({chr(65 + i) if i < 26 else f"col{i + 1}": pd.Series([pd.NA] * rows, dtype="str")
-                           for i in range(cols)})
-        c = self.add_table(df, name or "table", origin={"type": "source", "file": None}, x=x, y=y)
+    def cmd_new_table(self, name: str = "", rows: int = 10, cols: int = 3, columns: list[dict] | None = None,
+                      data: dict | None = None, x=None, y=None) -> dict:
+        """A blank table. `columns`: [{"name", "kind"}] (default: `cols` text columns A, B, C…);
+        `data`: optional {column name: list of values} to fill it."""
+        rows = int(rows)
+        if not 0 <= rows <= 1_000_000:
+            raise CommandError("A new table can have from 0 to 1,000,000 rows.")
+        if columns is None:
+            columns = [{"name": chr(65 + i) if i < 26 else f"col{i + 1}", "kind": "text"} for i in range(int(cols))]
+        if not columns:
+            raise CommandError("A table needs at least one column.")
+        frame: dict = {}
+        names: list[str] = []
+        for col in columns:
+            cname = N.validate(col.get("name", ""), names, what="column name")
+            kind = col.get("kind", "text")
+            if kind not in BLANK_DTYPES:
+                raise CommandError(f"Unknown column type {kind}.")
+            names.append(cname)
+            vals = (data or {}).get(cname)
+            if vals is not None and len(vals) != rows:
+                raise CommandError(f"Column “{cname}” has {len(vals)} values for {rows} rows.")
+            s = pd.Series([None] * rows if vals is None else list(vals), dtype="object")
+            frame[cname] = E.convert(s, kind) if vals is not None else s.astype(BLANK_DTYPES[kind])
+        df = pd.DataFrame(frame)
+        c = self.add_table(df, name or "table", origin={"type": "source", "file": None, "blank": True}, x=x, y=y)
         return {"card": c.id}
 
     def cmd_add_dataframe(self, df: pd.DataFrame, name: str, origin: dict, changes=None, x=None, y=None) -> dict:
@@ -1275,7 +1339,7 @@ class Board:
     # -- formulas
 
     def _parse_formula(self, text: str, scope: F.Scope) -> dict:
-        ast = F.parse(text)
+        ast = F.parse(text, self.custom_specs())
         return F.resolve(ast, scope)
 
     def cmd_add_formula_column(self, card: str, name: str, text: str, after: str | None = None) -> dict:
@@ -1375,6 +1439,229 @@ class Board:
         self.mark_dirty(card)
         return {"warning": f"Used by {', '.join(users)}" if users else None}
 
+    # -- custom functions
+
+    def custom_specs(self) -> dict:
+        """NAME -> {"id", "params"} for the parser."""
+        return {f["name"]: {"id": fid, "params": f["params"]} for fid, f in self.functions.items()}
+
+    def _function_closure(self, fids: set[str]) -> set[str]:
+        """`fids` and every function that calls one of them, directly or not."""
+        out = set(fids)
+        grew = True
+        while grew:
+            grew = False
+            for fid, f in self.functions.items():
+                if fid not in out and F.function_refs(f.get("ast")) & out:
+                    out.add(fid)
+                    grew = True
+        return out
+
+    def _card_asts(self, c: Card) -> list[dict]:
+        if isinstance(c, TableCard):
+            return [f["ast"] for f in c.formulas if f.get("ast")] + \
+                   [r["ast"] for r in c.view.get("formats", []) if r.get("ast")]
+        if isinstance(c, CalcCard):
+            return [v["ast"] for v in c.values if v.get("ast")]
+        return []
+
+    def function_users(self, fids: set[str]) -> set[str]:
+        """Cards whose formulas call one of `fids` (or a function that does)."""
+        if not fids:
+            return set()
+        closure = self._function_closure(set(fids))
+        return {c.id for c in self.cards.values() if any(F.function_refs(a) & closure for a in self._card_asts(c))}
+
+    def _check_function_name(self, name: str, exclude: str | None = None) -> str:
+        s = N.normalize(name)
+        if not s:
+            raise CommandError("The function needs a name.")
+        if not _FUNC_NAME_RE.match(s):
+            raise CommandError("A function name is one word: letters, digits and _, starting with a letter.")
+        up = s.upper()
+        if up in F.FUNCTIONS:
+            raise CommandError(f"{up} is a built-in function; choose another name.")
+        if s.lower() in N.KEYWORDS:
+            raise CommandError(f"“{s}” is a keyword; choose another name.")
+        for fid, f in self.functions.items():
+            if fid != exclude and N.fold(f["name"]) == N.fold(up):
+                raise CommandError(f"There is already a function called {f['name']}.")
+        return up
+
+    def _check_params(self, params: list[dict], fdef: dict) -> list[dict]:
+        out: list[dict] = []
+        names: list[str] = []
+        old = {p["id"] for p in fdef.get("params", [])}
+        used: set[str] = set()
+        for p in params:
+            pname = N.validate(p.get("name", ""), names, what="variable name")
+            kind = p.get("kind") or "any"
+            if kind not in F.PARAM_KINDS:
+                raise CommandError(f"Unknown variable type {kind}.")
+            pid = p.get("id")
+            if pid not in old or pid in used:
+                fdef["next_param"] = fdef.get("next_param", 0) + 1
+                pid = f"p{fdef['next_param']}"
+            used.add(pid)
+            names.append(pname)
+            out.append({"id": pid, "name": pname, "kind": kind})
+        return out
+
+    def _function_namer(self, params: list[dict]) -> F.Namer:
+        nm = self.namer(None)
+        pnames = {p["id"]: p["name"] for p in params}
+        nm.col = lambda pid: pnames.get(pid, pid)
+        return nm
+
+    def parse_function_body(self, text: str, params: list[dict], fid: str, name: str) -> dict:
+        scope = F.Scope(cols={p["name"]: p["id"] for p in params}, board=lambda n: None,
+                        table_cols=lambda c: {}, function_body=True)
+        custom = self.custom_specs()
+        custom = {k: v for k, v in custom.items() if v["id"] != fid}
+        custom[name] = {"id": fid, "params": params}
+        ast = F.resolve(F.parse(text, custom), scope)
+        calls = F.function_refs(ast)
+        seen: set[str] = set()
+        while calls - seen:
+            x = (calls - seen).pop()
+            seen.add(x)
+            if x == fid:
+                raise F.FormulaError(f"{name} would call itself.")
+            calls |= F.function_refs(self.functions.get(x, {}).get("ast"))
+        saved = self.functions.get(fid)
+        self.functions[fid] = {"id": fid, "name": name, "params": params, "ast": ast}
+        try:
+            F.compile_function_body(ast, params, self._function_namer(params))
+        finally:
+            if saved is None:
+                del self.functions[fid]
+            else:
+                self.functions[fid] = saved
+        return ast
+
+    def cmd_define_function(self, name: str, params: list[dict], text: str, doc: str = "") -> dict:
+        self.touch("@functions")
+        self.next_func += 1
+        fid = f"u{self.next_func}"
+        fdef: dict = {"id": fid, "next_param": 0}
+        fname = self._check_function_name(name)
+        ps = self._check_params(params, fdef)
+        ast = self.parse_function_body(text, ps, fid, fname)
+        fdef.update(name=fname, params=ps, ast=ast, text=text, doc=doc or "")
+        self.functions[fid] = fdef
+        return {"function": fid, "name": fname}
+
+    def cmd_edit_function(self, function: str, name: str | None = None, params: list[dict] | None = None,
+                          text: str | None = None, doc: str | None = None) -> dict:
+        if function not in self.functions:
+            raise CommandError("That function no longer exists.")
+        self.touch("@functions")
+        users_before = self.function_users({function})
+        f = copy.deepcopy(self.functions[function])
+        if name is not None:
+            f["name"] = self._check_function_name(name, exclude=function)
+        if params is not None:
+            f["params"] = self._check_params(params, f)
+        if text is not None or params is not None or name is not None:
+            body = text if text is not None else F.render(f["ast"], self._function_namer(self.functions[function]["params"]))
+            f["ast"] = self.parse_function_body(body, f["params"], function, f["name"])
+            f["text"] = body
+        if doc is not None:
+            f["doc"] = doc
+        self.functions[function] = f
+        for u in users_before | self.function_users({function}):
+            self.mark_dirty(u)
+        return {"name": f["name"]}
+
+    def cmd_delete_function(self, function: str) -> dict:
+        if function not in self.functions:
+            raise CommandError("That function no longer exists.")
+        users = self.function_users({function})
+        callers = [g["name"] for gid, g in self.functions.items()
+                   if gid != function and function in F.function_refs(g.get("ast"))]
+        if users or callers:
+            names = sorted(self.cards[u].name for u in users) + callers
+            raise CommandError(f"{self.functions[function]['name']} is used by {', '.join(names)}. "
+                               "Change those formulas first.")
+        self.touch("@functions")
+        del self.functions[function]
+        return {}
+
+    def functions_meta(self) -> list[dict]:
+        out = []
+        for fid, f in self.functions.items():
+            try:
+                text = F.render(f["ast"], self._function_namer(f["params"]))
+            except Exception:  # noqa: BLE001
+                text = f.get("text", "")
+            out.append({"id": fid, "name": f["name"], "params": f["params"], "text": text, "doc": f.get("doc", ""),
+                        "users": sorted(self.cards[u].name for u in self.function_users({fid}))})
+        return out
+
+    # -- solver
+
+    def node_ancestors(self, n: tuple) -> set[tuple]:
+        seen: set[tuple] = set()
+        stack = [n]
+        while stack:
+            for d in self.node_deps(stack.pop()):
+                if d not in seen:
+                    seen.add(d)
+                    stack.append(d)
+        return seen
+
+    def solver_candidates(self, card: str, value: str) -> list[dict]:
+        """Tables the objective depends on whose cells the solver could change."""
+        c = self._calc(card)
+        c.value(value)
+        self.recompute()
+        anc = self.node_ancestors(("v", card, value))
+        out = []
+        for t in self.cards.values():
+            if not isinstance(t, TableCard) or t.derived or ("b", t.id) not in anc or t.edited is None:
+                continue
+            cols = []
+            for i, n in t.edited_cols.pairs:
+                k = E.kind_of(t.edited[n])
+                if k in ("float", "int"):
+                    cols.append({"id": i, "name": n, "kind": k,
+                                 "preview": [E.jsonable(x) for x in t.edited[n].head(3)]})
+            out.append({"card": t.id, "name": t.name, "blank": bool(t.origin.get("blank")),
+                        "rows": len(t.edited), "columns": cols})
+        out.sort(key=lambda x: (not x["blank"], x["rows"]))
+        return out
+
+    def cmd_save_solver(self, setup: dict, solver: str | None = None) -> dict:
+        from . import solver as SV
+        setup = SV.clean_setup(self, setup)
+        self.touch("@solvers")
+        if solver is None or solver not in self.solvers:
+            self.next_solver += 1
+            solver = f"s{self.next_solver}"
+        setup["id"] = solver
+        setup["last"] = self.solvers.get(solver, {}).get("last")
+        self.solvers[solver] = setup
+        return {"solver": solver}
+
+    def cmd_delete_solver(self, solver: str) -> dict:
+        self.touch("@solvers")
+        self.solvers.pop(solver, None)
+        return {}
+
+    def cmd_run_solver(self, setup: dict | None = None, solver: str | None = None) -> dict:
+        """Optimise the variable cells for the objective; the new values are one undoable step."""
+        from . import solver as SV
+        if setup is None:
+            if solver not in self.solvers:
+                raise CommandError("That solver setup no longer exists.")
+            setup = self.solvers[solver]
+        result = SV.run(self, SV.clean_setup(self, setup))
+        if solver in self.solvers:
+            self.touch("@solvers")
+            self.solvers[solver]["last"] = {k: result[k] for k in ("status", "message", "before", "after",
+                                                                   "evaluations", "seconds")}
+        return result
+
     # -- analysis
 
     def cmd_count_duplicates(self, card: str, cols: list[str] | None = None) -> dict:
@@ -1450,6 +1737,7 @@ class Board:
         spec["y"] = [m for m in (remap(c) for c in spec.get("y", [])) if m]
         spec["color"] = remap(spec.get("color"))
         spec["size"] = remap(spec.get("size"))
+        spec["points"] = [m for m in (remap(c) for c in spec.get("points", [])) if m]
         if spec["x"] is None:
             num = [i for i, _ in new.cols.pairs if new.kind_of(i) in ("int", "float")]
             spec["x"] = num[0] if num else new.cols.ids()[0]
@@ -1494,7 +1782,9 @@ class Board:
             elif isinstance(c, CalcCard):
                 d.update(values=[{k: v.get(k) for k in ("id", "name", "text", "value", "error")} for v in c.values])
             out.append(d)
-        return {"cards": out, "edges": edges, "can_undo": bool(self.undo_stack), "can_redo": bool(self.redo_stack),
+        return {"cards": out, "edges": edges, "functions": self.functions_meta(),
+                "solvers": list(copy.deepcopy(list(self.solvers.values()))),
+                "can_undo": bool(self.undo_stack), "can_redo": bool(self.redo_stack),
                 "undo_label": self.undo_stack[-1][0] if self.undo_stack else None,
                 "redo_label": self.redo_stack[-1][0] if self.redo_stack else None,
                 "path": self.path, "modified": self.modified, "epoch": self.epoch}

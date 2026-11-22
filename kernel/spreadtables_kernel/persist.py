@@ -1,4 +1,5 @@
-"""The .spreadtables board file: a zip with board.json and Parquet source data."""
+"""The board file (.stb; older boards used .spreadtables): a zip with board.json and Parquet
+source data."""
 
 from __future__ import annotations
 
@@ -35,8 +36,10 @@ def _parquet_safe(df: pd.DataFrame) -> pd.DataFrame:
 def save(board: Board, path: str) -> None:
     path = os.path.expanduser(path)
     doc = {"format": "spreadtables", "version": FORMAT_VERSION, "next_card": board.next_card,
-           "cards": [_clean(c.state()) for c in board.cards.values()]}
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".spreadtables.tmp")
+           "cards": [_clean(c.state()) for c in board.cards.values()],
+           "functions": list(board.functions.values()), "next_func": board.next_func,
+           "solvers": list(board.solvers.values()), "next_solver": board.next_solver}
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".stb.tmp")
     os.close(fd)
     try:
         with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as z:
@@ -73,6 +76,10 @@ def load(path: str, board: Board) -> None:
         board.redo_stack.clear()
         board.dirty.clear()
         board.next_card = doc["next_card"]
+        board.functions = {f["id"]: f for f in doc.get("functions", [])}
+        board.next_func = doc.get("next_func", len(board.functions))
+        board.solvers = {x["id"]: x for x in doc.get("solvers", [])}
+        board.next_solver = doc.get("next_solver", len(board.solvers))
         names = set(z.namelist())
         for st in doc["cards"]:
             c = CARD_TYPES[st["kind"]](st["id"], st["name"])

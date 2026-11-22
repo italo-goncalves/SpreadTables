@@ -54,7 +54,7 @@ export async function openBoard() {
     const ok = await confirmDialog("Open another board?", "Unsaved changes on this board will be lost.", "Open");
     if (!ok) return;
   }
-  const p = await pickPath("open", { title: "Open a board", ext: ["spreadtables"], purpose: "open" });
+  const p = await pickPath("open", { title: "Open a board", ext: ["stb", "spreadtables"], purpose: "open" });
   if (!p) return;
   const r = await call("open_board", { path: p });
   if (r) {
@@ -67,7 +67,7 @@ export async function openBoard() {
 export async function saveBoard(saveAs = false) {
   let path = S().board.path;
   if (!path || saveAs) {
-    path = await pickPath("save", { title: "Save board", ext: ["spreadtables"], defaultName: "board.spreadtables", purpose: "save" });
+    path = await pickPath("save", { title: "Save board", ext: ["stb"], defaultName: "board.stb", purpose: "save" });
     if (!path) return;
   }
   const r = await call<{ path: string }>("save_board", { path });
@@ -135,9 +135,16 @@ export async function exportTables(cards: string[]) {
   if (r) toast("ok", `Exported to ${p.split("/").pop()}`);
 }
 
-export async function newTable() {
-  const r = await cmd<{ card: string }>("new_table", {});
-  if (r) useStore.setState({ selected: r.card });
+export function newTable() {
+  useStore.setState({ dialog: { kind: "newtable" } });
+}
+
+export function openFunctions(fn?: string | null) {
+  useStore.setState({ dialog: { kind: "functions", fn: fn ?? null } });
+}
+
+export function openSolver(objective?: { card: string; value: string }) {
+  useStore.setState({ dialog: { kind: "solver", objective } });
 }
 
 export async function newCalc() {

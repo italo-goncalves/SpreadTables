@@ -359,3 +359,32 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .err-box.compact { padding: 10px; font-size: 12px; }
 .err-title { font-weight: 600; color: var(--st-danger); }
 .err-msg { font-size: 11.5px; color: var(--st-muted); white-space: pre-wrap; word-break: break-word; max-height: 120px; overflow: auto; user-select: text; }
+
+/* ---- blank tables, board functions, solver ---- */
+.input.bad { border-color: var(--st-danger); }
+.rows-edit { display: flex; flex-direction: column; gap: 4px; margin-bottom: 4px; }
+.row-edit { display: flex; gap: 6px; align-items: center; }
+.row-edit > .input:first-child { flex: 1.4; }
+.row-edit > select.input { flex: 1; }
+.row-edit > .btn.icon { flex: none; }
+.fn-layout { display: grid; grid-template-columns: 190px 1fr; gap: 16px; min-height: 340px; }
+.fn-list { display: flex; flex-direction: column; gap: 2px; border-right: 1px solid var(--st-line); padding-right: 10px; }
+.fn-list button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 8px; border: none; border-radius: 6px; background: transparent; color: var(--st-text); cursor: pointer; text-align: left; }
+.fn-list button:last-child { flex-direction: row; align-items: center; gap: 6px; color: var(--st-muted); }
+.fn-list button svg { width: 14px; height: 14px; }
+.fn-list button:hover { background: var(--st-surface-2); }
+.fn-list button.on { background: var(--st-green-chip); }
+.fn-edit { min-width: 0; }
+.solver-vars { display: flex; flex-direction: column; gap: 8px; max-height: 260px; overflow: auto; }
+.solver-table { border: 1px solid var(--st-line); border-radius: 8px; padding: 6px 8px; }
+.solver-thead { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+.solver-thead svg { width: 14px; height: 14px; color: var(--st-green); }
+.solver-col { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 10px; padding: 3px 0; }
+.solver-check { display: flex; align-items: center; gap: 8px; cursor: pointer; min-width: 0; }
+.solver-check .num { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.solver-bounds { display: flex; align-items: center; gap: 6px; }
+.solver-bounds .input { width: 84px; height: 24px; }
+.solver-col .fx-msg { grid-column: 1 / -1; }
+.solver-result { margin-top: 6px; padding: 10px 12px; border-radius: 8px; background: var(--st-green-chip); display: flex; flex-direction: column; gap: 4px; }
+.solver-result.stopped, .solver-result.warning { background: var(--st-orange-chip); }
+.btn svg + * { margin-left: 0; }

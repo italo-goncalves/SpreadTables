@@ -102,7 +102,23 @@ export function buildSpec(d: any, spec: PlotSpec, theme: string) {
     enc.y.type = "quantitative";
     delete enc.x;
   }
-  void spec;
+  // line plots: some series drawn as points only (measured data next to fitted curves)
+  const pointNames = d.mark === "line" && d.series?.length > 1
+    ? (d.series as { name: string; col: string }[]).filter((x) => spec.points?.includes(x.col)).map((x) => x.name)
+    : [];
+  if (pointNames.length) {
+    const lineNames = (d.series as { name: string }[]).map((x) => x.name).filter((n) => !pointNames.includes(n));
+    return {
+      ...base,
+      encoding: enc,
+      layer: [
+        ...(lineNames.length
+          ? [{ mark: { ...mark, point: false }, transform: [{ filter: { field: "series", oneOf: lineNames } }], ...(params ? { params } : {}) }]
+          : []),
+        { mark: { type: "point", filled: true, size: 46, opacity: 1 }, transform: [{ filter: { field: "series", oneOf: pointNames } }, { filter: "isValid(datum.y)" }], ...(params && !lineNames.length ? { params } : {}) },
+      ],
+    };
+  }
   const m: any = multi && d.mark === "line" ? { ...mark, point: { size: 24, filled: true } } : mark;
   return { ...base, mark: m, encoding: enc, ...(params ? { params } : {}) };
 }

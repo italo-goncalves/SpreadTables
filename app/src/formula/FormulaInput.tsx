@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { kernel } from "../kernel/client";
 import { useStore } from "../store";
+import type { FuncParam } from "../types";
 import { lex, quoteBoard, quoteColumn, Token } from "./lexer";
 
 interface Props {
@@ -14,6 +15,8 @@ interface Props {
   placeholder?: string;
   compact?: boolean;
   onCheck?: (ok: boolean) => void;
+  /** Body of a board function: its variables are the [columns] in scope. */
+  fn?: { params: FuncParam[]; id?: string | null; name: string };
 }
 
 interface Suggestion {
@@ -42,7 +45,7 @@ function highlight(text: string, errSpan?: [number, number] | null) {
   return out;
 }
 
-export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, autoFocus, placeholder, compact, onCheck }: Props) {
+export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, autoFocus, placeholder, compact, onCheck, fn }: Props) {
   const ta = useRef<HTMLTextAreaElement>(null);
   const [check, setCheck] = useState<{ ok: boolean; code?: string; error?: { message: string; start: number; end: number } } | null>(null);
   const [caret, setCaret] = useState(0);
@@ -60,7 +63,12 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
     }
     const t = setTimeout(() => {
       kernel
-        .call("check_formula", { text: value, card: card ?? null, col: col ?? null })
+        .call(
+          "check_formula",
+          fn
+            ? { text: value, params: fn.params.filter((p) => p.name.trim()), function: fn.id ?? null, name: fn.name || "F" }
+            : { text: value, card: card ?? null, col: col ?? null },
+        )
         .then((r) => {
           setCheck(r);
           onCheck?.(!!r.ok);
@@ -68,13 +76,14 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
         .catch(() => {});
     }, 160);
     return () => clearTimeout(t);
-  }, [value, card, col, board]);
+  }, [value, card, col, board, fn ? JSON.stringify(fn) : ""]);
 
   useEffect(() => {
     if (autoFocus) ta.current?.focus();
   }, [autoFocus]);
 
-  const fnSet = useMemo(() => new Set(Object.keys(hello?.functions ?? {})), [hello]);
+  const boardFns = useMemo(() => board.functions ?? [], [board]);
+  const fnSet = useMemo(() => new Set([...Object.keys(hello?.functions ?? {}), ...boardFns.map((f) => f.name)]), [hello, boardFns]);
 
   // suggestions for the token under the caret
   const suggestions: { list: Suggestion[]; from: number; to: number } = useMemo(() => {
@@ -90,7 +99,9 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
       // table column of another table?  prev token is a board name glued to this one
       const prev = toks[toks.indexOf(t) - 1];
       let cols: { name: string; kind: string }[] = [];
-      if (prev && prev.kind === "board" && prev.end === t.start) {
+      if (fn) {
+        cols = fn.params.filter((p) => p.name.trim()).map((p) => ({ name: p.name, kind: p.kind }));
+      } else if (prev && prev.kind === "board" && prev.end === t.start) {
         const tc = meta.find((c) => c.kind === "table" && c.name === String(prev.value));
         if (tc && tc.kind === "table") cols = tc.columns;
       } else if (card) {
@@ -106,13 +117,17 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
     }
     if ((t.kind === "board" || t.kind === "func") && caret === t.end) {
       const q = prefix.replace(/^\{/, "").toLowerCase();
-      for (const c of meta) {
+      for (const c of fn ? [] : meta) {
         if (c.kind === "table" && c.name.toLowerCase().startsWith(q))
           list.push({ insert: quoteBoard(c.name, fnSet) + "[", label: c.name, what: "table" });
         if (c.kind === "calc")
           for (const v of c.values)
             if (v.name.toLowerCase().startsWith(q)) list.push({ insert: quoteBoard(v.name, fnSet), label: v.name, what: "value" });
       }
+      if (!prefix.startsWith("{"))
+        for (const f of boardFns)
+          if (f.name.toLowerCase().startsWith(q) && f.id !== fn?.id)
+            list.push({ insert: f.name + "(", label: `${f.name}(${f.params.map((p) => p.name).join(", ")})`, what: "board function" });
       if (!prefix.startsWith("{"))
         for (const f of Object.keys(hello?.functions ?? {}))
           if (f.toLowerCase().startsWith(q)) list.push({ insert: f + "(", label: f, what: hello!.functions[f].category });
@@ -121,7 +136,7 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
       return { list: list.slice(0, 40), from: t.start, to: t.end };
     }
     return { list: [], from: 0, to: 0 };
-  }, [value, caret, focused, board, card, col, hello, fnSet]);
+  }, [value, caret, focused, board, card, col, hello, fnSet, fn]);
 
   useEffect(() => setSugIdx(0), [suggestions.list.length, suggestions.from]);
 
@@ -187,7 +202,7 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
           <div className="fx-suggest">
             {suggestions.list.map((s, i) => (
               <div key={s.what + s.label} className={i === sugIdx ? "on" : ""} onMouseDown={(e) => { e.preventDefault(); accept(s); }}>
-                <span className={s.what === "table" || s.what === "value" ? "tk-board" : s.what === "keyword" ? "tk-keyword" : ["int", "float", "text", "bool", "date", "other"].includes(s.what) ? "tk-column" : "tk-func"}>
+                <span className={s.what === "table" || s.what === "value" ? "tk-board" : s.what === "keyword" ? "tk-keyword" : ["int", "float", "text", "bool", "date", "other", "number", "any"].includes(s.what) ? "tk-column" : "tk-func"}>
                   {s.label}
                 </span>
                 <span className="what">{s.what}</span>

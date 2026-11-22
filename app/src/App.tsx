@@ -94,7 +94,7 @@ export default function App() {
         if (ev.payload.type === "drop") {
           const p = ev.payload.paths[0];
           if (!p) return;
-          if (p.endsWith(".spreadtables")) {
+          if (p.endsWith(".stb") || p.endsWith(".spreadtables")) {
             import("./store").then(({ call }) => call("open_board", { path: p }));
           } else importFile(p);
         }

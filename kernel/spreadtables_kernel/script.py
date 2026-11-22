@@ -98,6 +98,11 @@ def export(board: Board, path: str | None = None) -> tuple[str, dict[str, pd.Dat
         "",
         "HERE = os.path.dirname(os.path.abspath(__file__))",
     ]
+    if board.functions:
+        head += ["", "# Board functions (written out in place wherever a formula uses them):"]
+        for f in board.functions_meta():
+            sig = ", ".join(f"{p['name']}: {p['kind']}" for p in f["params"])
+            head.append(f"#   {f['name']}({sig}) {f['text']}" + (f"  -- {f['doc']}" if f["doc"] else ""))
     joined = "\n".join(body)
     used_helpers |= {name for name in helpers.HELPERS if f"{name}(" in joined}
     for h in sorted(used_helpers):

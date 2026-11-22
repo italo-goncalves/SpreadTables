@@ -81,6 +81,7 @@ export interface PlotSpec {
   size: string | null;
   agg: string;
   bins: number;
+  points?: string[]; // line plots: y columns drawn as points only
 }
 
 export interface PlotMeta extends CardBase {
@@ -111,9 +112,66 @@ export interface EdgeMeta {
   kind: "recipe" | "plot" | "formula";
 }
 
+export type ParamKind = "number" | "text" | "bool" | "date" | "any";
+
+export interface FuncParam {
+  id?: string;
+  name: string;
+  kind: ParamKind;
+}
+
+export interface FuncMeta {
+  id: string;
+  name: string;
+  params: FuncParam[];
+  text: string;
+  doc: string;
+  users: string[];
+}
+
+export interface SolverVar {
+  card: string;
+  col: string;
+  lo: number | null;
+  hi: number | null;
+}
+
+export interface SolverConstraint {
+  card: string;
+  value: string;
+  op: "<=" | ">=" | "=";
+  rhs: number | null;
+}
+
+export interface SolverResult {
+  status: "ok" | "warning" | "stopped";
+  message: string;
+  before: number | null;
+  after: number | null;
+  evaluations: number;
+  seconds: number;
+  changed?: { card: string; name: string; columns: Record<string, number[]> }[];
+  objective?: string;
+}
+
+export interface SolverSetup {
+  id?: string;
+  name: string;
+  objective: { card: string; value: string };
+  goal: "min" | "max" | "target";
+  target: number | null;
+  variables: SolverVar[];
+  constraints: SolverConstraint[];
+  method: "auto" | "lbfgsb" | "neldermead" | "powell" | "slsqp" | "evolution";
+  max_seconds: number;
+  last?: SolverResult | null;
+}
+
 export interface BoardMeta {
   cards: CardMeta[];
   edges: EdgeMeta[];
+  functions?: FuncMeta[];
+  solvers?: SolverSetup[];
   can_undo: boolean;
   can_redo: boolean;
   undo_label: string | null;

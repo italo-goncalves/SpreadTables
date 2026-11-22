@@ -1,7 +1,7 @@
 import { Handle, NodeResizer, Position } from "@xyflow/react";
 import { memo, ReactNode, useEffect, useRef, useState } from "react";
 import embed, { Result } from "vega-embed";
-import { deleteCard, exportTables, newPlot, reshape, summaryStats } from "../actions";
+import { deleteCard, exportTables, newPlot, openSolver, reshape, summaryStats } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { usePrefs } from "../prefs";
@@ -284,7 +284,32 @@ function CalcRow({ c, v }: { c: CalcMeta; v: CalcMeta["values"][number] }) {
   const [text, setText] = useState(v.text);
   useEffect(() => setText(v.text), [v.text]);
   return (
-    <div className="calc-row">
+    <div
+      className="calc-row"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        useStore.setState({
+          menu: {
+            x: e.clientX,
+            y: e.clientY,
+            items: [
+              { label: "Edit formula", onClick: () => setEdit(true) },
+              {
+                label: "Rename…",
+                onClick: () =>
+                  useStore.setState({
+                    dialog: { kind: "prompt", title: "Rename value", label: "Name", value: v.name, ok: "Rename", onOk: (n) => cmd("edit_calc_value", { card: c.id, value: v.id, name: n }) },
+                  }),
+              },
+              { label: "Solve for this value…", onClick: () => openSolver({ card: c.id, value: v.id }) },
+              "-",
+              { label: "Delete value", danger: true, onClick: () => cmd("delete_calc_value", { card: c.id, value: v.id }) },
+            ],
+          },
+        });
+      }}
+    >
       <div
         className="calc-name"
         title={`${v.name} — double-click to rename`}
@@ -345,6 +370,8 @@ export const CalcNode = memo(({ data }: { data: { id: string } }) => {
       cls="calc"
       sub={`${c.values.length} value${c.values.length === 1 ? "" : "s"}`}
       menu={() => [
+        ...c.values.map((v) => ({ label: `Solve for ${v.name}…`, onClick: () => openSolver({ card: c.id, value: v.id }) })),
+        "-",
         { label: "Duplicate", onClick: () => cmd("duplicate_card", { card: c.id }) },
         "-",
         ...c.values.map((v) => ({ label: `Delete ${v.name}`, danger: true, onClick: () => cmd("delete_calc_value", { card: c.id, value: v.id }) })),

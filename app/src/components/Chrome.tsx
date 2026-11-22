@@ -9,6 +9,8 @@ import {
   newPlot,
   newTable,
   openBoard,
+  openFunctions,
+  openSolver,
   reshape,
   restartKernel,
   saveBoard,
@@ -55,11 +57,17 @@ export function TopBar() {
       <button className="btn" onClick={() => importFile()} title="Import CSV, TSV or Excel (Ctrl I)">
         <I.import /> Import
       </button>
-      <button className="btn" onClick={() => newTable()}>
+      <button className="btn" onClick={() => newTable()} title="New blank table">
         <I.table /> Table
       </button>
-      <button className="btn" onClick={() => newCalc()}>
+      <button className="btn" onClick={() => newCalc()} title="New calc card">
         <I.calc /> Calc
+      </button>
+      <button className="btn" onClick={() => openFunctions()} title="Board functions: your own formulas with typed variables">
+        <I.fx /> Functions
+      </button>
+      <button className="btn" onClick={() => openSolver()} title="Solver: change table cells to minimise or maximise a calc value">
+        <I.target /> Solver
       </button>
       <div className="spacer" />
       <button className="btn outline" onClick={() => useStore.setState({ paletteOpen: true })} title="Command palette">
@@ -214,7 +222,9 @@ function paletteItems(): PaletteItem[] {
     { group: "File", label: "Show board as pandas code", run: () => showScript() },
     { group: "File", label: "Export board as pandas script…", run: () => saveScript() },
     { group: "File", label: "Export all tables to XLSX…", run: () => exportTables(tables().map((t) => t.id)) },
-    { group: "Board", label: "New blank table", run: () => newTable() },
+    { group: "Board", label: "New blank table…", run: () => newTable() },
+    { group: "Board", label: "Board functions…", run: () => openFunctions() },
+    { group: "Board", label: "Solver…", run: () => openSolver() },
     { group: "Board", label: "New calc card", run: () => newCalc() },
     { group: "Board", label: "Fit board in view", kbd: "Shift F", run: () => window.dispatchEvent(new Event("st-fit")) },
     { group: "Board", label: "Arrange board automatically", kbd: "Shift L", run: () => window.dispatchEvent(new Event("st-arrange")) },

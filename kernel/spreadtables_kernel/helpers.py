@@ -61,6 +61,15 @@ def to_bool(s):
     return s.astype("str").str.strip().str.lower().map(words).astype("boolean").mask(s.isna())
 
 
-HELPERS = {"flat_columns": flat_columns, "summary": summary, "to_bool": to_bool}
+def single_value(s):
+    """The value of a column from a table with exactly one row (such as a table of
+    parameters), used as a single number in a formula of another table."""
+    if len(s) != 1:
+        raise ValueError(f"Column “{s.name}” of another table is used as a single value, but that table has "
+                         f"{len(s)} rows. Give it exactly one row, or use an aggregate such as FIRST or SUM.")
+    return s.iloc[0]
+
+
+HELPERS = {"flat_columns": flat_columns, "summary": summary, "to_bool": to_bool, "single_value": single_value}
 
 _ = np  # keep numpy imported for helpers that may need it

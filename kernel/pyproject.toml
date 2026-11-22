@@ -11,6 +11,7 @@ dependencies = [
     "python-calamine>=0.4",
     "xlsxwriter>=3.2",
     "websockets>=14",
+    "scipy>=1.14",
 ]
 
 [project.optional-dependencies]

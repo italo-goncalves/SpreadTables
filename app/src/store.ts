@@ -16,6 +16,9 @@ export type DialogState =
   | { kind: "confirm"; title: string; body: string; ok: string; onOk: () => void }
   | { kind: "console" }
   | { kind: "prefs" }
+  | { kind: "newtable" }
+  | { kind: "functions"; fn?: string | null }
+  | { kind: "solver"; objective?: { card: string; value: string }; solver?: string }
   | null;
 
 export interface Toast {

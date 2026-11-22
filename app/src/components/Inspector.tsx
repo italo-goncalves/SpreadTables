@@ -379,6 +379,24 @@ function PlotInspector({ p }: { p: PlotMeta }) {
             </div>
           </div>
         )}
+        {p.spec.mark === "line" && p.spec.y.length > 1 && (
+          <div className="field">
+            <label>show as points only (measured data, for example)</label>
+            <div className="colpick">
+              {p.spec.y.map((id) => {
+                const c = t?.columns.find((x) => x.id === id);
+                if (!c) return null;
+                const pts = p.spec.points ?? [];
+                const on = pts.includes(id);
+                return (
+                  <button key={id} className={on ? "on" : ""} onClick={() => set({ points: on ? pts.filter((x) => x !== id) : [...pts, id] })}>
+                    {c.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <div className="grid2">
           <div className="field">
             <label>colour</label>

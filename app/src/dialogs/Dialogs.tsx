@@ -7,8 +7,9 @@ import type { FilterSpec, TableMeta } from "../types";
 import { I } from "../components/icons";
 import { saveScript } from "../actions";
 import { FileBrowser } from "./FileBrowser";
+import { FunctionsDialog, NewTableDialog, SolverDialog } from "./Tools";
 
-function Dialog({ title, children, foot, wide, onClose }: { title: ReactNode; children: ReactNode; foot?: ReactNode; wide?: boolean; onClose?: () => void }) {
+export function Dialog({ title, children, foot, wide, onClose }: { title: ReactNode; children: ReactNode; foot?: ReactNode; wide?: boolean; onClose?: () => void }) {
   const close = onClose ?? (() => useStore.setState({ dialog: null }));
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && close();
@@ -1094,6 +1095,12 @@ export function Dialogs() {
       return <ConsoleDialog />;
     case "prefs":
       return <PrefsDialog />;
+    case "newtable":
+      return <NewTableDialog />;
+    case "functions":
+      return <FunctionsDialog initial={d.fn ?? null} />;
+    case "solver":
+      return <SolverDialog objective={d.objective} solver={d.solver} />;
     default:
       return null;
   }

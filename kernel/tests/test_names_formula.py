@@ -179,7 +179,9 @@ def test_eval_other_table_and_lookup():
     assert v == 3.0
     v, _ = ev("=LOOKUP([g], fx[code], fx[usd])")
     assert v.tolist() == [1.0, 2.0, 1.0, 2.0]
-    with pytest.raises(F.FormulaError, match="another table"):
+    # a column of another table next to this table's columns stands for a single value:
+    # fine for a one-row table, an error when the formula runs otherwise
+    with pytest.raises(ValueError, match="single value"):
         ev("=[a] * fx[usd]")
 
 

@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 
 from . import names as N
+from .helpers import single_value
 
 
 class FormulaError(Exception):
@@ -171,8 +172,9 @@ NEG_PREC = 9
 
 
 class _Parser:
-    def __init__(self, src: str):
+    def __init__(self, src: str, custom: dict | None = None):
         self.src = src
+        self.custom = custom or {}
         self.toks = [t for t in lex(src) if t.kind != "space"]
         if self.toks and self.toks[0].kind == "punct" and self.toks[0].text == "=" and self.toks[0].start == 0:
             self.toks = self.toks[1:]
@@ -285,6 +287,16 @@ class _Parser:
                     if sep.text != ",":
                         raise FormulaError("Expected “,” or “)”.", sep.start, sep.end)
             end = self.toks[self.i - 1].end
+            if t.value not in FUNCTIONS and t.value in self.custom:
+                u = self.custom[t.value]
+                if kw:
+                    raise FormulaError(f"{t.value} has no named arguments.", t.start, end)
+                want = len(u["params"])
+                if len(args) != want:
+                    names = ", ".join(p["name"] for p in u["params"])
+                    raise FormulaError(f"{t.value} takes {want} argument{'s' if want != 1 else ''} ({names}).",
+                                       t.start, end)
+                return {"t": "ucall", "fid": u["id"], "f": t.value, "args": args, "kw": {}, "s": [t.start, end]}
             if t.value not in FUNCTIONS:
                 raise FormulaError(f"Unknown function {t.value}.", t.start, t.end)
             spec = FUNCTIONS[t.value]
@@ -303,8 +315,9 @@ class _Parser:
         raise FormulaError(f"Unexpected “{t.text}”.", t.start, t.end)
 
 
-def parse(src: str) -> dict:
-    return _Parser(src).parse()
+def parse(src: str, custom: dict | None = None) -> dict:
+    """`custom`: the board's own functions, NAME -> {"id", "params": [{"name", ...}]}."""
+    return _Parser(src, custom).parse()
 
 
 # =============================================================================
@@ -322,6 +335,7 @@ class Scope:
     cols: dict[str, str] | None
     board: Callable[[str], tuple | None]
     table_cols: Callable[[str], dict[str, str]]
+    function_body: bool = False   # the body of a custom function: [name] are its variables
 
 
 def _find(d: dict[str, str], name: str) -> str | None:
@@ -342,8 +356,13 @@ def resolve(ast: dict, scope: Scope) -> dict:
                 raise FormulaError("Calc values have no own columns: write table[column].", *n["s"])
             cid = _find(scope.cols, n["name"])
             if cid is None:
+                if scope.function_body:
+                    raise FormulaError(f"“{n['name']}” is not a variable of this function.", *n["s"])
                 raise FormulaError(f"No column “{n['name']}” here.", *n["s"])
             return {**n, "id": cid}
+        if scope.function_body and t in ("tcol", "val"):
+            raise FormulaError("A function can only use its own variables, written in brackets like [t]. "
+                               "Pass table columns or values to it when you use it.", *n["s"])
         if t == "tcol":
             ref = scope.board(n["cardname"])
             if ref is None or ref[0] != "table":
@@ -419,6 +438,23 @@ def reference_details(ast: dict) -> tuple[set[str], set[tuple[str, str]], set[tu
     return own, tcols, vals
 
 
+def function_refs(ast: dict | None) -> set[str]:
+    """Ids of the custom functions an AST calls directly."""
+    out: set[str] = set()
+
+    def go(n: dict):
+        if n["t"] == "ucall":
+            out.add(n["fid"])
+        for k in ("a", "b"):
+            if k in n:
+                go(n[k])
+        for x in n.get("items", []) + n.get("args", []) + list(n.get("kw", {}).values()):
+            go(x)
+    if ast:
+        go(ast)
+    return out
+
+
 @dataclass
 class Namer:
     """Current names, for rendering and compiling resolved ASTs."""
@@ -428,6 +464,9 @@ class Namer:
     value: Callable[[str, str], str]          # (card id, value id) -> board name
     pyname: Callable[[str], str] = lambda c: c                 # card id -> python var
     pyvalue: Callable[[str, str], str] = lambda c, v: v        # value -> python var
+    func: Callable[[str], str] = lambda fid: fid               # custom function id -> NAME
+    fdef: Callable[[str], dict | None] = lambda fid: None      # custom function id -> definition
+    coltype: Callable[[str | None, str], str | None] = lambda card, col: None  # column kind, if known
 
 
 _RENDER_PREC = {**BINARY_PREC}
@@ -475,6 +514,8 @@ def render(ast: dict, namer: Namer) -> str:
         if t == "call":
             parts = [go(a) for a in n["args"]] + [f"{k}={go(v)}" for k, v in n["kw"].items()]
             return f"{n['f']}(" + ", ".join(parts) + ")"
+        if t == "ucall":
+            return f"{namer.func(n['fid'])}(" + ", ".join(go(a) for a in n["args"]) + ")"
         raise ValueError(t)
     return "=" + go(ast)
 
@@ -494,19 +535,94 @@ class _C:
     has_table: bool
     df: str = "df"
     uses: set[str] = field(default_factory=set)
+    params: dict[str, tuple[str, str]] | None = None   # inside a custom function: var id -> (code, kind)
+    depth: int = 0
 
     def merge(self, kinds: list[str], n: dict) -> str:
         series = {k for k in kinds if _is_series(k)}
         if len(series) > 1:
             raise FormulaError("Columns of another table can only be used inside an aggregate "
-                               "(such as SUM) or LOOKUP.", *n["s"])
+                               "(such as SUM) or LOOKUP, or as a single value when that table has one row.",
+                               *n["s"])
         return series.pop() if series else "c"
+
+    @staticmethod
+    def unify(args: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """Columns of another table used next to this table's columns (or next to a third
+        table's) stand for a single value: the table must have exactly one row, like a table
+        of parameters. Checked when the formula runs."""
+        series = {k for _, k in args if _is_series(k)}
+        if len(series) <= 1:
+            return args
+        keep = "s" if "s" in series else None
+        return [(f"single_value({code})", "c") if k.startswith("o:") and k != keep else (code, k)
+                for code, k in args]
 
 
 def compile_(ast: dict, namer: Namer, *, has_table: bool = True, df: str = "df") -> tuple[str, str]:
     c = _C(namer, has_table, df)
     code, kind = _comp(ast, c)
+    if kind.startswith("o:"):
+        # a whole formula that is one column of another table: a single value (one-row table)
+        code, kind = f"single_value({code})", "c"
     return code, kind
+
+
+PARAM_KINDS = ("number", "text", "bool", "date", "any")
+_KIND_WORD = {"number": "a number", "text": "text", "bool": "true/false", "date": "a date"}
+
+
+def _static_kind(n: dict, namer: Namer) -> str | None:
+    """number / text / bool / date when it is known before running, else None."""
+    t = n["t"]
+    if t == "num":
+        return "number"
+    if t == "str":
+        return "text"
+    if t == "bool":
+        return "bool"
+    if t == "paren":
+        return _static_kind(n["a"], namer)
+    k = None
+    if t == "col":
+        k = namer.coltype(None, n["id"])
+    elif t == "tcol":
+        k = namer.coltype(n["card"], n["id"])
+    return {"int": "number", "float": "number", "text": "text", "bool": "bool", "date": "date"}.get(k or "")
+
+
+def _ucall(n: dict, c: _C) -> tuple[str, str]:
+    fd = c.namer.fdef(n["fid"])
+    if fd is None:
+        raise FormulaError(f"The function {n.get('f', '')} no longer exists.", *n["s"])
+    name = fd["name"]
+    if fd.get("error"):
+        raise FormulaError(f"{name} has an error: {fd['error']}", *n["s"])
+    params = fd["params"]
+    if len(n["args"]) != len(params):
+        names = ", ".join(p["name"] for p in params)
+        raise FormulaError(f"{name} takes {len(params)} argument{'s' if len(params) != 1 else ''} ({names}).",
+                           *n["s"])
+    if c.depth > 24:
+        raise FormulaError(f"{name} calls itself too deeply.", *n["s"])
+    for p, a in zip(params, n["args"]):
+        want = p.get("kind", "any")
+        got = _static_kind(a, c.namer)
+        if want != "any" and got is not None and got != want and not (want == "number" and got == "bool"):
+            raise FormulaError(f"{name}: “{p['name']}” takes {_KIND_WORD[want]}, but it was given "
+                               f"{_KIND_WORD[got]}.", *a["s"])
+    args = c.unify([_comp(a, c) for a in n["args"]])
+    sub = _C(c.namer, c.has_table, c.df, c.uses, params={p["id"]: a for p, a in zip(params, args)},
+             depth=c.depth + 1)
+    code, kind = _comp(fd["ast"], sub)
+    return f"({code})", kind
+
+
+def compile_function_body(ast: dict, params: list[dict], namer: Namer) -> None:
+    """Check a custom function body by compiling it with every variable as a column."""
+    c = _C(namer, True, "df", params={p["id"]: (N.python_identifier(p["name"], {"df", "pd", "np"}), "s")
+                                      for p in params})
+    _comp(ast, c)
 
 
 def _lit(v) -> str:
@@ -526,6 +642,11 @@ def _comp(n: dict, c: _C) -> tuple[str, str]:
     if t == "na":
         return "pd.NA", "c"
     if t == "col":
+        if c.params is not None:
+            if n["id"] not in c.params:
+                raise FormulaError("Unknown variable.", *n["s"])
+            code, k = c.params[n["id"]]
+            return f"({code})" if not code.isidentifier() else code, k
         return f"{c.df}[{c.namer.col(n['id'])!r}]", "s"
     if t == "tcol":
         return f"{c.namer.pyname(n['card'])}[{c.namer.tcol(n['card'], n['id'])!r}]", f"o:{n['card']}"
@@ -549,9 +670,10 @@ def _comp(n: dict, c: _C) -> tuple[str, str]:
             items.append(code)
         lst = "[" + ", ".join(items) + "]"
         return (f"{a}.isin({lst})", k) if _is_series(k) else (f"({a} in {lst})", k)
+    if t == "ucall":
+        return _ucall(n, c)
     if t == "bin":
-        a, ka = _comp(n["a"], c)
-        b, kb = _comp(n["b"], c)
+        (a, ka), (b, kb) = c.unify([_comp(n["a"], c), _comp(n["b"], c)])
         k = c.merge([ka, kb], n)
         op = n["op"]
         if op == "??":
@@ -581,6 +703,8 @@ def _comp(n: dict, c: _C) -> tuple[str, str]:
             if kname not in spec[3]:
                 raise FormulaError(f"{n['f']} has no argument “{kname}”.", *n["s"])
         args = [_comp(a, c) for a in n["args"]]
+        if spec[4] in ("math", "logic", "text", "date"):
+            args = c.unify(args)
         kw = {k: _comp(v, c) for k, v in n["kw"].items()}
         return spec[2](c, n, args, kw)
     raise FormulaError(f"Cannot compile {t}.", *n.get("s", (0, 0)))
@@ -752,6 +876,15 @@ def _agg(name: str):
     return f
 
 
+def _nth(pos: int):
+    def f(c, n, args, kw):
+        a, k = args[0]
+        if not _is_series(k):
+            raise FormulaError(f"{n['f']} needs a column.", *n["s"])
+        return f"{a}.iloc[{pos}]", "c"
+    return f
+
+
 def _counta(c, n, args, kw):
     a, k = args[0]
     g = _by(c, n, kw, k)
@@ -870,6 +1003,8 @@ FUNCTIONS: dict[str, tuple] = {
     # aggregates
     **{k: (1, 99 if k in ("MIN", "MAX") else 1, _agg(k), ("by",), "aggregate") for k in _AGG},
     "COUNTA": (1, 1, _counta, ("by",), "aggregate"),
+    "FIRST": (1, 1, _nth(0), (), "aggregate"),
+    "LAST": (1, 1, _nth(-1), (), "aggregate"),
     "QUANTILE": (2, 2, _quantile, ("by",), "aggregate"),
     "SUMIF": (2, 2, _aggif("sum"), (), "aggregate"),
     "COUNTIF": (1, 2, _aggif("count"), (), "aggregate"),
@@ -892,7 +1027,7 @@ _SAFE_BUILTINS = {k: __builtins__[k] if isinstance(__builtins__, dict) else geta
 
 
 def evaluate(code: str, ns: dict) -> Any:
-    env = {"__builtins__": _SAFE_BUILTINS, "pd": pd, "np": np}
+    env = {"__builtins__": _SAFE_BUILTINS, "pd": pd, "np": np, "single_value": single_value}
     env.update(ns)
     return eval(code, env)  # noqa: S307 - code comes from our own compiler
 
@@ -906,6 +1041,10 @@ def friendly(e: Exception) -> str:
         return "A date function was used on a column that is not a date. Change the column type to date first."
     if isinstance(e, TypeError) and ("unsupported operand" in msg or "not supported between" in msg):
         return "These values cannot be combined this way (for example text with numbers). Check the column types."
+    if isinstance(e, ValueError) and "as a single value" in msg:
+        return msg
+    if isinstance(e, IndexError) and "out-of-bounds" in msg:
+        return "The column is empty."
     if isinstance(e, ZeroDivisionError):
         return "Division by zero."
     if isinstance(e, (KeyError, NameError)):

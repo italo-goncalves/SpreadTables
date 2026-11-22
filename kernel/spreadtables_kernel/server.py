@@ -204,17 +204,35 @@ class Kernel:
     def m_join_preview(self, left: str, right: str, on: list):
         return analysis.join_preview(self.board, left, right, on)
 
+    def m_solver_candidates(self, card: str, value: str):
+        return self.board.solver_candidates(card, value)
+
     def m_changes(self, card: str):
         return self.board.changes(card)
 
     def m_lex(self, text: str):
         return [t.to_json() for t in formula.lex(text, keep_space=True)]
 
-    def m_check_formula(self, text: str, card: str | None = None, col: str | None = None):
-        """Parse, resolve and compile without changing anything."""
+    def m_check_formula(self, text: str, card: str | None = None, col: str | None = None,
+                        params: list[dict] | None = None, function: str | None = None, name: str | None = None):
+        """Parse, resolve and compile without changing anything. With `params`, `text` is the
+        body of a custom function with those variables."""
         out: dict = {"tokens": [t.to_json() for t in formula.lex(text, keep_space=True)]}
+        if params is not None:
+            try:
+                ps = [{"id": p.get("id") or f"new{i}", "name": p["name"], "kind": p.get("kind", "any")}
+                      for i, p in enumerate(params)]
+                fname = (name or "F").upper()
+                ast = self.board.parse_function_body(text, ps, function or "__new__", fname)
+                nm = self.board._function_namer(ps)
+                out.update(ok=True, code="", kind="function", canonical=formula.render(ast, nm))
+            except FormulaError as e:
+                out.update(ok=False, error=e.to_json())
+            except (CommandError, KeyError) as e:
+                out.update(ok=False, error={"message": str(e), "start": 0, "end": 0})
+            return out
         try:
-            ast = formula.parse(text)
+            ast = formula.parse(text, self.board.custom_specs())
             c = self.board.table(card) if card else None
             scope = self.board.scope(c, upto_col=col) if c else self.board.scope(None)
             ast = formula.resolve(ast, scope)
@@ -258,8 +276,8 @@ class Kernel:
         path = path or self.board.path
         if not path:
             raise CommandError("Choose where to save the board.")
-        if not path.endswith(".spreadtables"):
-            path += ".spreadtables"
+        if not path.endswith((".stb", ".spreadtables")):
+            path += ".stb"
         persist.save(self.board, path)
         return {"path": path}, [], True
 
