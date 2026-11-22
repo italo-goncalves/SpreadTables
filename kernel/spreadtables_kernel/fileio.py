@@ -133,19 +133,51 @@ def export(frames: list[tuple[str, pd.DataFrame]], path: str, fmt: str | None = 
     frames[0][1].to_csv(path, index=False, sep="\t" if fmt == "tsv" else ",")
 
 
-def list_dir(path: str | None) -> dict:
-    path = os.path.expanduser(path or "~")
+def list_dir(path: str | None, show_hidden: bool = False) -> dict:
+    path = os.path.abspath(os.path.expanduser(path or "~"))
     if os.path.isfile(path):
         path = os.path.dirname(path)
+    if not os.path.isdir(path):
+        raise FileError(f"No such folder: {path}")
     entries = []
     try:
-        for e in sorted(os.scandir(path), key=lambda e: (not e.is_dir(), e.name.lower())):
-            if e.name.startswith("."):
-                continue
-            entries.append({"name": e.name, "dir": e.is_dir(), "size": e.stat().st_size if e.is_file() else None})
+        with os.scandir(path) as it:
+            items = list(it)
     except OSError as ex:
-        raise FileError(str(ex)) from None
-    return {"path": os.path.abspath(path), "parent": os.path.dirname(os.path.abspath(path)), "entries": entries}
+        raise FileError(f"Cannot open {path}: {ex.strerror or ex}") from None
+    for e in items:
+        if e.name.startswith(".") and not show_hidden:
+            continue
+        try:
+            is_dir = e.is_dir()
+            st = e.stat()
+        except OSError:
+            continue
+        entries.append({"name": e.name, "dir": is_dir, "size": None if is_dir else st.st_size,
+                        "mtime": st.st_mtime})
+    entries.sort(key=lambda e: (not e["dir"], e["name"].lower()))
+    parent = os.path.dirname(path)
+    return {"path": path, "parent": parent if parent != path else None, "entries": entries}
+
+
+def places() -> list[dict]:
+    """Folders for the file dialog's sidebar."""
+    home = os.path.expanduser("~")
+    out = [{"name": "Home", "path": home}]
+    for sub in ("Desktop", "Documents", "Downloads"):
+        p = os.path.join(home, sub)
+        if os.path.isdir(p):
+            out.append({"name": sub, "path": p})
+    samples = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "samples")
+    if os.path.isdir(samples):
+        out.append({"name": "Samples", "path": samples})
+    out.append({"name": "Computer", "path": os.path.abspath(os.sep)})
+    return out
+
+
+def path_info(path: str) -> dict:
+    p = os.path.abspath(os.path.expanduser(path))
+    return {"path": p, "exists": os.path.exists(p), "dir": os.path.isdir(p)}
 
 
 _ = io

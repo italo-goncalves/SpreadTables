@@ -29,11 +29,31 @@ export async function pickPath(
   });
 }
 
+const RECENT_KEY = "st-recent";
+
+export function recentFiles(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(RECENT_KEY) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+export function addRecent(path: string) {
+  try {
+    const list = [path, ...recentFiles().filter((p) => p !== path)].slice(0, 12);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(list));
+  } catch {
+    /* ignore */
+  }
+}
+
 export const DATA_EXT = ["csv", "tsv", "tab", "txt", "xlsx", "xlsm", "xls", "ods"];
 
 export async function importFile(path?: string) {
   const p = path ?? (await pickPath("open", { title: "Import a table", ext: DATA_EXT, purpose: "import" }));
   if (!p) return;
+  addRecent(p);
   useStore.setState({ dialog: { kind: "import", path: p } });
 }
 
@@ -46,6 +66,7 @@ export async function openBoard() {
   if (!p) return;
   const r = await call("open_board", { path: p });
   if (r) {
+    addRecent(p);
     toast("ok", `Opened ${p.split("/").pop()}`);
     setTimeout(() => window.dispatchEvent(new Event("st-fit")), 50);
   }
@@ -58,7 +79,10 @@ export async function saveBoard(saveAs = false) {
     if (!path) return;
   }
   const r = await call<{ path: string }>("save_board", { path });
-  if (r) toast("ok", `Saved ${r.path.split("/").pop()}`);
+  if (r) {
+    addRecent(r.path);
+    toast("ok", `Saved ${r.path.split("/").pop()}`);
+  }
 }
 
 export async function newBoard() {

@@ -5,6 +5,7 @@ import { call, card as getCard, cmd, reportError, tables, toast, useStore } from
 import type { FilterSpec, TableMeta } from "../types";
 import { I } from "../components/icons";
 import { saveScript } from "../actions";
+import { FileBrowser } from "./FileBrowser";
 
 function Dialog({ title, children, foot, wide, onClose }: { title: ReactNode; children: ReactNode; foot?: ReactNode; wide?: boolean; onClose?: () => void }) {
   const close = onClose ?? (() => useStore.setState({ dialog: null }));
@@ -826,89 +827,6 @@ export function FilterPopover({ cardId, col, x, y }: { cardId: string; col: stri
   );
 }
 
-// ---- file browser (browser development mode; Tauri uses native dialogs) ---------------------------
-
-export function FilesDialog({ d }: { d: Extract<ReturnType<typeof useStore.getState>["dialog"], { kind: "files" }> }) {
-  const hello = useStore((s) => s.hello);
-  const [dir, setDir] = useState<any>(null);
-  const [path, setPath] = useState<string>(() => {
-    try {
-      return localStorage.getItem("st-last-dir") || "";
-    } catch {
-      return "";
-    }
-  });
-  const [name, setName] = useState(d.defaultName ?? "");
-  const [sel, setSel] = useState<string | null>(null);
-  const saving = d.mode === "save" || d.mode === "export" || d.mode === "script";
-  const load = (p: string | null) =>
-    call("list_dir", { path: p }).then((r) => {
-      if (!r) return;
-      setDir(r);
-      try {
-        localStorage.setItem("st-last-dir", r.path);
-      } catch {
-        /* ignore */
-      }
-    });
-  useEffect(() => {
-    load(path || hello?.cwd || null);
-  }, []);
-  const finish = (p: string | null) => {
-    useStore.setState({ dialog: null });
-    d.onPick(p ?? "");
-  };
-  const entries = (dir?.entries ?? []).filter((e: any) => e.dir || !d.ext || d.ext.some((x) => e.name.toLowerCase().endsWith("." + x)));
-  return (
-    <Dialog
-      title={d.title}
-      onClose={() => finish(null)}
-      foot={
-        <>
-          {saving && <input className="input" style={{ marginRight: "auto", maxWidth: 280 }} value={name} onChange={(e) => setName(e.target.value)} />}
-          <button className="btn" onClick={() => finish(null)}>
-            Cancel
-          </button>
-          <button className="btn primary" disabled={saving ? !name : !sel} onClick={() => finish(saving ? `${dir.path}/${name}` : sel)}>
-            {saving ? "Save" : "Open"}
-          </button>
-        </>
-      }
-    >
-      <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
-        <button className="btn outline" onClick={() => load(dir?.parent)}>
-          ↑
-        </button>
-        <input
-          className="input mono"
-          value={path || dir?.path || ""}
-          onChange={(e) => setPath(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && load(path)}
-        />
-      </div>
-      <div className="files">
-        {entries.map((e: any) => {
-          const full = `${dir.path}/${e.name}`;
-          return (
-            <div
-              key={e.name}
-              className={sel === full ? "on" : ""}
-              onClick={() => (e.dir ? load(full) : (setSel(full), setName(e.name)))}
-              onDoubleClick={() => !e.dir && finish(full)}
-            >
-              <span className={e.dir ? "d" : ""}>{e.dir ? "▸" : " "}</span>
-              <span>{e.name}</span>
-              <span className="muted small" style={{ marginLeft: "auto" }}>
-                {e.size != null ? `${(e.size / 1024).toFixed(1)} KB` : ""}
-              </span>
-            </div>
-          );
-        })}
-      </div>
-    </Dialog>
-  );
-}
-
 export function ScriptDialog({ text }: { text: string }) {
   return (
     <Dialog
@@ -1064,7 +982,7 @@ export function Dialogs() {
     case "filter":
       return <FilterPopover cardId={d.card} col={d.col} x={d.x} y={d.y} />;
     case "files":
-      return <FilesDialog d={d} />;
+      return <FileBrowser d={d} />;
     case "script":
       return <ScriptDialog text={d.text} />;
     case "confirm":

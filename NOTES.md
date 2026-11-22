@@ -79,8 +79,16 @@ spec, the spec is not yet updated; this file is the record.
   value.
 - Board zoom is limited to 1.6× because canvas grids get soft when scaled up (the
   zoom-blur risk in SPEC §3); at 1.0 and below they are sharp.
-- The browser build uses an in-app file browser (served by the kernel) because browsers
+- The browser build uses an in-app file dialog (served by the kernel) because browsers
   cannot see file paths; the desktop build uses native dialogs and file drag and drop.
+  The in-app dialog has places (Home, Desktop, Documents, Downloads, Samples, Computer),
+  recent files, back/forward/up, clickable breadcrumbs, a typed path (`Ctrl L`), search,
+  sortable columns, "All files" and "Hidden" toggles, keyboard navigation, and an
+  overwrite check when saving.
+- **Several clients, one kernel.** In WebSocket mode the kernel answers each request on
+  the connection that sent it and sends events to every connection. (It used to send all
+  replies to the newest connection, which left a second tab, or a page after a hot
+  reload, waiting forever; the empty Open dialog was this bug.)
 
 ## Environment
 

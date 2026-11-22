@@ -56,7 +56,7 @@ function fitAll(rf: ReturnType<typeof useReactFlow>) {
   const y0 = Math.min(...cards.map((c) => c.y));
   const x1 = Math.max(...cards.map((c) => c.x + c.w));
   const y1 = Math.max(...cards.map((c) => c.y + c.h));
-  rf.fitBounds({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, { padding: 0.06, duration: 220 });
+  rf.fitBounds({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, { padding: "6%", duration: 220 });
 }
 
 export function Board() {

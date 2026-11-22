@@ -165,4 +165,5 @@ export class KernelClient {
   }
 }
 
-export const kernel = new KernelClient();
+// one connection per page, kept across hot reloads in development
+export const kernel: KernelClient = ((window as any).__stKernel ??= new KernelClient());

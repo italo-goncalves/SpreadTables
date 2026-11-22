@@ -128,7 +128,10 @@ class Kernel:
             if changed:
                 self.emit("board", self.board.meta())
 
-    def handle(self, frame: bytes) -> bool:
+    def handle(self, item) -> bool:
+        """`item` is a frame, or (reply function, frame) when several clients share the kernel:
+        responses go back to the client that asked; events go to everyone."""
+        reply, frame = item if isinstance(item, tuple) else (self.send_raw, item)
         try:
             header, _bufs = decode(frame)
         except Exception:  # noqa: BLE001
@@ -145,7 +148,7 @@ class Kernel:
             result, buffers, changed = out if isinstance(out, tuple) else (out, [], False)
             msg = {"type": "response", "id": rid, "ok": True, "result": _sanitize(result),
                    "ms": round((time.perf_counter() - t0) * 1000, 1)}
-            self.send_raw(encode(msg, buffers))
+            reply(encode(msg, buffers))
             return changed
         except USER_ERRORS as e:
             err = {"message": getattr(e, "message", None) or str(e), "kind": type(e).__name__}
@@ -154,10 +157,10 @@ class Kernel:
             if isinstance(e, KeyError) and not isinstance(e, CommandError):
                 err["message"] = f"Not found: {e}"
                 err["detail"] = traceback.format_exc()
-            self.send_raw(encode({"type": "response", "id": rid, "ok": False, "error": err}))
+            reply(encode({"type": "response", "id": rid, "ok": False, "error": err}))
             return True
         except Exception as e:  # noqa: BLE001
-            self.send_raw(encode({"type": "response", "id": rid, "ok": False,
+            reply(encode({"type": "response", "id": rid, "ok": False,
                                   "error": {"message": f"{type(e).__name__}: {e}", "kind": "internal",
                                             "detail": traceback.format_exc()}}))
             return True
@@ -221,8 +224,14 @@ class Kernel:
             out.update(ok=False, error=e.to_json())
         return out
 
-    def m_list_dir(self, path: str | None = None):
-        return fileio.list_dir(path)
+    def m_list_dir(self, path: str | None = None, show_hidden: bool = False):
+        return fileio.list_dir(path, show_hidden)
+
+    def m_places(self):
+        return fileio.places()
+
+    def m_path_info(self, path: str):
+        return fileio.path_info(path)
 
     def m_inspect_file(self, path: str):
         return fileio.inspect(path)
@@ -334,27 +343,33 @@ def serve_stdio() -> None:
 def serve_ws(host: str = "127.0.0.1", port: int = 8977) -> None:
     from websockets.sync.server import serve
 
-    current: dict = {"conn": None}
+    conns: set = set()
     lock = threading.Lock()
 
-    def send(frame: bytes) -> None:
-        conn = current["conn"]
-        if conn is not None:
-            with lock:
-                try:
-                    conn.send(frame)
-                except Exception:  # noqa: BLE001
-                    pass
+    def send_to(conn, frame: bytes) -> None:
+        with lock:
+            try:
+                conn.send(frame)
+            except Exception:  # noqa: BLE001 - a closed connection; it is removed below
+                pass
 
-    k = Kernel(send)
+    def broadcast(frame: bytes) -> None:
+        for conn in list(conns):
+            send_to(conn, frame)
+
+    k = Kernel(broadcast)
 
     def handler(conn):
-        current["conn"] = conn
-        k.emit("ready", {"version": VERSION})
-        for msg in conn:
-            if isinstance(msg, str):
-                msg = msg.encode()
-            k.inbox.put(msg)
+        conns.add(conn)
+        send_to(conn, encode({"type": "event", "event": "ready", "data": {"version": VERSION}}))
+        reply = lambda frame: send_to(conn, frame)  # noqa: E731
+        try:
+            for msg in conn:
+                if isinstance(msg, str):
+                    msg = msg.encode()
+                k.inbox.put((reply, msg))
+        finally:
+            conns.discard(conn)
 
     def run_server():
         with serve(handler, host, port, max_size=2**28) as server:
