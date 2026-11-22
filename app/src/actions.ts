@@ -1,20 +1,12 @@
-import { isTauri, kernel } from "./kernel/client";
+import { kernel } from "./kernel/client";
 import { call, card, cmd, S, toast, useStore } from "./store";
 
 export async function pickPath(
   mode: "open" | "save",
   opts: { title: string; ext?: string[]; defaultName?: string; purpose?: "open" | "save" | "import" | "export" | "script" },
 ): Promise<string | null> {
-  if (isTauri) {
-    const d = await import("@tauri-apps/plugin-dialog");
-    const filters = opts.ext ? [{ name: opts.ext.join(", "), extensions: opts.ext }] : undefined;
-    if (mode === "open") {
-      const r = await d.open({ multiple: false, directory: false, title: opts.title, filters });
-      return typeof r === "string" ? r : null;
-    }
-    const r = await d.save({ title: opts.title, defaultPath: opts.defaultName, filters });
-    return r ?? null;
-  }
+  // The in-app dialog is used in both the browser and the desktop app, so the two look
+  // and behave the same (places, recent files, breadcrumbs, keyboard navigation).
   return new Promise((resolve) => {
     useStore.setState({
       dialog: {

@@ -79,9 +79,9 @@ spec, the spec is not yet updated; this file is the record.
   value.
 - Board zoom is limited to 1.6× because canvas grids get soft when scaled up (the
   zoom-blur risk in SPEC §3); at 1.0 and below they are sharp.
-- The browser build uses an in-app file dialog (served by the kernel) because browsers
-  cannot see file paths; the desktop build uses native dialogs and file drag and drop.
-  The in-app dialog has places (Home, Desktop, Documents, Downloads, Samples, Computer),
+- Both builds use the same in-app file dialog (folder listings come from the kernel), so
+  they look and behave alike; the desktop build also accepts files dragged onto the window.
+  The dialog has places (Home, Desktop, Documents, Downloads, Samples, Computer),
   recent files, back/forward/up, clickable breadcrumbs, a typed path (`Ctrl L`), search,
   sortable columns, "All files" and "Hidden" toggles, keyboard navigation, and an
   overwrite check when saving.
