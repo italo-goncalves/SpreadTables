@@ -51,8 +51,8 @@ jobs:
           New-Item -ItemType Directory -Force app/src-tauri/bin | Out-Null
           Invoke-WebRequest https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip -OutFile uv.zip
           Expand-Archive uv.zip -DestinationPath uvzip -Force
-          Copy-Item (Get-ChildItem uvzip -Recurse -Filter uv.exe | Select-Object -First 1).FullName app/src-tauri/bin/uv-x86_64-pc-windows-msvc.exe
-          app/src-tauri/bin/uv-x86_64-pc-windows-msvc.exe --version
+          Copy-Item (Get-ChildItem uvzip -Recurse -Filter uv.exe | Select-Object -First 1).FullName app/src-tauri/bin/spreadtables-uv-x86_64-pc-windows-msvc.exe
+          app/src-tauri/bin/spreadtables-uv-x86_64-pc-windows-msvc.exe --version
 
       - name: Install interface packages
         working-directory: app
@@ -112,8 +112,8 @@ jobs:
         run: |
           mkdir -p app/src-tauri/bin
           curl -fsSL https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz | tar -xz -C /tmp
-          cp /tmp/uv-x86_64-unknown-linux-gnu/uv app/src-tauri/bin/uv-x86_64-unknown-linux-gnu
-          app/src-tauri/bin/uv-x86_64-unknown-linux-gnu --version
+          cp /tmp/uv-x86_64-unknown-linux-gnu/uv app/src-tauri/bin/spreadtables-uv-x86_64-unknown-linux-gnu
+          app/src-tauri/bin/spreadtables-uv-x86_64-unknown-linux-gnu --version
 
       - name: Install interface packages
         working-directory: app

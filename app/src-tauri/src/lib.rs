@@ -71,9 +71,10 @@ const UV: &str = if cfg!(windows) { "uv.exe" } else { "uv" };
 /// uv: the copy shipped with released builds, then the usual install places and PATH.
 fn find_uv(app: &AppHandle) -> Option<PathBuf> {
     let mut candidates = vec![];
-    // released builds ship uv next to the app's own executable (externalBin)
+    // released builds ship uv next to the app's own executable (externalBin), under a
+    // name of its own so it never shadows a uv the user installed
     if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
-        candidates.push(dir.join(UV));
+        candidates.push(dir.join(if cfg!(windows) { "spreadtables-uv.exe" } else { "spreadtables-uv" }));
     }
     if let Ok(res) = app.path().resource_dir() {
         candidates.push(res.join("bin").join(UV));

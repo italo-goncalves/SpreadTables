@@ -241,7 +241,7 @@ browser blocks clipboard writes); copy and paste use Glide's own handlers.
   for the AppImage), and attaches them to a GitHub release when a `v*` tag is pushed
   (run by hand, it keeps them as build artifacts instead). `tauri.windows.conf.json`
   adds the `.ico`, a per-user install and the WebView2 bootstrapper. The workflow
-  downloads the latest uv and ships it next to the app's executable (`externalBin`, set
+  downloads the latest uv and ships it next to the app's executable as `spreadtables-uv` (`externalBin`, set
   in `app/src-tauri/release/*.conf.json` so development builds don't need it); the .deb
   no longer depends on the system Python.
 - **First start:** the shell finds the bundled uv, which creates the environment in
