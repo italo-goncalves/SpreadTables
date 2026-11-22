@@ -179,8 +179,8 @@ run it from the browser console of the dev build). Fixed:
 - Excel imports are named after the chosen sheet; the Python console no longer prints
   results twice.
 
-Not verified: pasting from the system clipboard (the test browser blocks clipboard
-writes); copy and paste use Glide's own handlers.
+Pasting from the system clipboard was checked by hand in the desktop app (the test
+browser blocks clipboard writes); copy and paste use Glide's own handlers.
 
 ## Known gaps
 
