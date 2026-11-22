@@ -1,0 +1,1073 @@
+import { ReactNode, useEffect, useMemo, useState } from "react";
+import { FormulaInput } from "../formula/FormulaInput";
+import { kernel } from "../kernel/client";
+import { call, card as getCard, cmd, reportError, tables, toast, useStore } from "../store";
+import type { FilterSpec, TableMeta } from "../types";
+import { I } from "../components/icons";
+import { saveScript } from "../actions";
+
+function Dialog({ title, children, foot, wide, onClose }: { title: ReactNode; children: ReactNode; foot?: ReactNode; wide?: boolean; onClose?: () => void }) {
+  const close = onClose ?? (() => useStore.setState({ dialog: null }));
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, []);
+  return (
+    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div className={`dialog${wide ? " wide" : ""}`} onKeyDown={(e) => e.stopPropagation()}>
+        <div className="dialog-head">
+          <h3>{title}</h3>
+          <div className="spacer" />
+          <button className="btn icon" onClick={close}>
+            <I.close />
+          </button>
+        </div>
+        <div className="dialog-body">{children}</div>
+        {foot && <div className="dialog-foot">{foot}</div>}
+      </div>
+    </div>
+  );
+}
+
+const close = () => useStore.setState({ dialog: null });
+
+function ColPick({ meta, value, onChange, multi = true, filter }: { meta: TableMeta; value: string[]; onChange: (v: string[]) => void; multi?: boolean; filter?: (k: string) => boolean }) {
+  return (
+    <div className="colpick">
+      {meta.columns
+        .filter((c) => !filter || filter(c.kind))
+        .map((c) => {
+          const on = value.includes(c.id);
+          return (
+            <button
+              key={c.id}
+              className={on ? "on" : ""}
+              onClick={() => onChange(on ? value.filter((x) => x !== c.id) : multi ? [...value, c.id] : [c.id])}
+              title={c.kind}
+            >
+              {c.name}
+            </button>
+          );
+        })}
+    </div>
+  );
+}
+
+function ColSelect({ meta, value, onChange, allowNone, noneLabel = "—" }: { meta: TableMeta; value: string | null; onChange: (v: string | null) => void; allowNone?: boolean; noneLabel?: string }) {
+  return (
+    <select className="input" value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
+      {allowNone && <option value="">{noneLabel}</option>}
+      {meta.columns.map((c) => (
+        <option key={c.id} value={c.id}>
+          {c.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+// ---- import ------------------------------------------------------------------------------------
+
+export function ImportDialog({ path }: { path: string }) {
+  const [info, setInfo] = useState<any>(null);
+  const [sheet, setSheet] = useState<string | null>(null);
+  const [delim, setDelim] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    kernel
+      .call("inspect_file", { path })
+      .then((r) => {
+        setInfo(r);
+        setSheet(r.sheet ?? null);
+        setDelim(r.delimiter ?? null);
+        setName(r.name);
+      })
+      .catch((e) => {
+        reportError(e);
+        close();
+      });
+  }, [path]);
+  const go = async () => {
+    setBusy(true);
+    const options: Record<string, unknown> = {};
+    if (info.format === "excel") options.sheet = sheet;
+    else Object.assign(options, { delimiter: delim, encoding: info.encoding });
+    try {
+      const r = await kernel.call("import_file", { path, options, name: name || null });
+      close();
+      useStore.setState({ selected: r.card });
+      if (r.changes?.length) toast("info", `Imported with ${r.changes.length} column name fix${r.changes.length > 1 ? "es" : ""}; see the inspector.`);
+    } catch (e) {
+      reportError(e);
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog
+      wide
+      title={`Import ${path.split("/").pop()}`}
+      foot={
+        <>
+          <span className="muted small" style={{ marginRight: "auto" }}>
+            {info ? `${(info.size / 1024).toFixed(info.size > 1e6 ? 0 : 1)} KB` : "Reading…"}
+          </span>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn primary" disabled={!info || busy} onClick={go}>
+            {busy ? "Importing…" : "Import"}
+          </button>
+        </>
+      }
+    >
+      {info && (
+        <>
+          <div className="grid2">
+            <div className="field">
+              <label>Card name</label>
+              <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
+            </div>
+            {info.format === "excel" ? (
+              <div className="field">
+                <label>Sheet</label>
+                <select className="input" value={sheet ?? ""} onChange={(e) => setSheet(e.target.value)}>
+                  {info.sheets.map((s: string) => (
+                    <option key={s}>{s}</option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="field">
+                <label>Delimiter · encoding {info.encoding}</label>
+                <select className="input" value={delim ?? ","} onChange={(e) => setDelim(e.target.value)}>
+                  <option value=",">Comma ,</option>
+                  <option value=";">Semicolon ;</option>
+                  <option value={"\t"}>Tab</option>
+                  <option value="|">Pipe |</option>
+                </select>
+              </div>
+            )}
+          </div>
+          {info.changes?.length > 0 && (
+            <div className="notice">
+              Some column names will be fixed so they work in formulas and code:
+              <ul>
+                {info.changes.slice(0, 8).map((c: string) => (
+                  <li key={c}>{c}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="preview-wrap">
+            <table className="preview-table num">
+              <thead>
+                <tr>
+                  {info.columns.map((c: string) => (
+                    <th key={c}>{c}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {info.preview[0]?.map((_: unknown, r: number) => (
+                  <tr key={r}>
+                    {info.preview.map((col: (string | null)[], i: number) => (
+                      <td key={i}>{col[r] ?? ""}</td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="muted small" style={{ marginTop: 8 }}>
+            Preview of the first rows. Sheet selection only applies to Excel files.
+          </div>
+        </>
+      )}
+    </Dialog>
+  );
+}
+
+// ---- reshape ------------------------------------------------------------------------------------
+
+const OP_TITLES: Record<string, string> = {
+  pivot: "Pivot",
+  melt: "Melt to long form",
+  group_by: "Group by",
+  join: "Join",
+  concat: "Stack tables",
+  transpose: "Transpose",
+  dedupe: "Remove duplicates",
+};
+
+export function ReshapeDialog({ op, cardId, edit }: { op: string; cardId: string; edit?: string }) {
+  const board = useStore((s) => s.board);
+  const meta = board.cards.find((c) => c.id === cardId) as TableMeta | undefined;
+  const existing = edit ? (board.cards.find((c) => c.id === edit) as TableMeta | undefined)?.origin.recipe : undefined;
+  const r = (k: string, d: any) => (existing && existing[k] !== undefined && existing[k] !== null ? existing[k] : d);
+  const hello = useStore((s) => s.hello);
+  const [index, setIndex] = useState<string[]>(r("index", []));
+  const [columns, setColumns] = useState<string[]>(r("columns", []));
+  const [values, setValues] = useState<string[]>(r("values", []));
+  const [agg, setAgg] = useState<string>(r("agg", "mean"));
+  const [idVars, setIdVars] = useState<string[]>(r("id_vars", []));
+  const [valueVars, setValueVars] = useState<string[]>(r("value_vars", []));
+  const [varName, setVarName] = useState<string>(r("var_name", "variable"));
+  const [valueName, setValueName] = useState<string>(r("value_name", "value"));
+  const [keys, setKeys] = useState<string[]>(r("keys", []));
+  const [aggs, setAggs] = useState<{ col: string; fn: string; name?: string }[]>(r("aggs", []));
+  const [right, setRight] = useState<string | null>(existing?.inputs?.[1] ?? tables().find((t) => t.id !== cardId)?.id ?? null);
+  const [on, setOn] = useState<[string, string][]>(r("on", []));
+  const [how, setHow] = useState<string>(r("how", "inner"));
+  const [stack, setStack] = useState<string[]>(existing?.inputs ?? [cardId]);
+  const [header, setHeader] = useState<string | null>(r("header", null));
+  const [subset, setSubset] = useState<string[]>(r("subset", []));
+  const [keep, setKeep] = useState<string>(r("keep", "first"));
+  const [preview, setPreview] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const rightMeta = board.cards.find((c) => c.id === right) as TableMeta | undefined;
+
+  // sensible join keys: same names
+  useEffect(() => {
+    if (op !== "join" || !meta || !rightMeta || on.length || existing) return;
+    const pairs: [string, string][] = [];
+    for (const c of meta.columns) {
+      const m = rightMeta.columns.find((x) => x.name.toLowerCase() === c.name.toLowerCase());
+      if (m) pairs.push([c.id, m.id]);
+    }
+    setOn(pairs.slice(0, 1).length ? pairs.slice(0, 1) : [[meta.columns[0].id, rightMeta.columns[0].id]]);
+  }, [right]);
+
+  useEffect(() => {
+    if (op === "join" && right && on.length) {
+      kernel.call("join_preview", { left: cardId, right, on }).then(setPreview).catch(() => setPreview(null));
+    }
+    if (op === "dedupe") {
+      kernel.call("command", { name: "count_duplicates", params: { card: cardId, cols: subset.length ? subset : null } }).then(setPreview).catch(() => setPreview(null));
+    }
+  }, [op, right, JSON.stringify(on), JSON.stringify(subset)]);
+
+  if (!meta) return null;
+  const aggList = (hello?.aggs ?? []).filter((a) => a !== "none");
+  const AGGS = ["mean", "sum", "count", "size", "median", "min", "max", "nunique", "std", "var", "first", "last"];
+
+  const params = (): [string, Record<string, unknown>] => {
+    switch (op) {
+      case "pivot":
+        return ["pivot", { card: cardId, index, columns, values, agg }];
+      case "melt":
+        return ["melt", { card: cardId, id_vars: idVars, value_vars: valueVars, var_name: varName, value_name: valueName }];
+      case "group_by":
+        return ["group_by", { card: cardId, keys, aggs }];
+      case "join":
+        return ["join", { left: cardId, right, on, how }];
+      case "concat":
+        return ["concat", { cards: stack }];
+      case "transpose":
+        return ["transpose", { card: cardId, header }];
+      case "dedupe":
+        return ["dedupe", { card: cardId, subset, keep }];
+    }
+    return [op, {}];
+  };
+
+  const go = async () => {
+    setBusy(true);
+    const [name, p] = params();
+    if (edit) {
+      const { card: _c, left: _l, right: _r, cards: _cs, ...rest } = p as any;
+      void _c;
+      void _l;
+      void _r;
+      void _cs;
+      const res = await cmd("edit_recipe", { card: edit, params: rest });
+      setBusy(false);
+      if (res) close();
+      return;
+    }
+    const res = await cmd<{ card: string }>(name, p);
+    setBusy(false);
+    if (res) {
+      close();
+      useStore.setState({ selected: res.card });
+    }
+  };
+
+  let body: ReactNode = null;
+  if (op === "pivot")
+    body = (
+      <>
+        <div className="field">
+          <label>Rows (index) — one row per distinct combination</label>
+          <ColPick meta={meta} value={index} onChange={setIndex} />
+        </div>
+        <div className="field">
+          <label>Columns — their values become new columns</label>
+          <ColPick meta={meta} value={columns} onChange={setColumns} />
+        </div>
+        <div className="field">
+          <label>Values</label>
+          <ColPick meta={meta} value={values} onChange={setValues} />
+        </div>
+        <div className="field" style={{ maxWidth: 200 }}>
+          <label>Aggregation</label>
+          <select className="input" value={agg} onChange={(e) => setAgg(e.target.value)}>
+            {AGGS.map((a) => (
+              <option key={a}>{a}</option>
+            ))}
+          </select>
+        </div>
+      </>
+    );
+  if (op === "melt")
+    body = (
+      <>
+        <div className="field">
+          <label>Identifier columns (kept on every row)</label>
+          <ColPick meta={meta} value={idVars} onChange={setIdVars} />
+        </div>
+        <div className="field">
+          <label>Value columns (unpivoted; none selected = all others)</label>
+          <ColPick meta={meta} value={valueVars} onChange={setValueVars} />
+        </div>
+        <div className="grid2">
+          <div className="field">
+            <label>Name of the variable column</label>
+            <input className="input" value={varName} onChange={(e) => setVarName(e.target.value)} />
+          </div>
+          <div className="field">
+            <label>Name of the value column</label>
+            <input className="input" value={valueName} onChange={(e) => setValueName(e.target.value)} />
+          </div>
+        </div>
+      </>
+    );
+  if (op === "group_by")
+    body = (
+      <>
+        <div className="field">
+          <label>Group by</label>
+          <ColPick meta={meta} value={keys} onChange={setKeys} />
+        </div>
+        <div className="field">
+          <label>Aggregations</label>
+          {aggs.map((a, i) => (
+            <div key={i} style={{ display: "grid", gridTemplateColumns: "1fr 120px 1fr 28px", gap: 6, marginBottom: 6 }}>
+              <ColSelect meta={meta} value={a.col} onChange={(v) => setAggs(aggs.map((x, j) => (j === i ? { ...x, col: v! } : x)))} />
+              <select className="input" value={a.fn} onChange={(e) => setAggs(aggs.map((x, j) => (j === i ? { ...x, fn: e.target.value } : x)))}>
+                {AGGS.map((f) => (
+                  <option key={f}>{f}</option>
+                ))}
+              </select>
+              <input className="input" placeholder="result name (optional)" value={a.name ?? ""} onChange={(e) => setAggs(aggs.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
+              <button className="btn icon" onClick={() => setAggs(aggs.filter((_, j) => j !== i))}>
+                <I.close />
+              </button>
+            </div>
+          ))}
+          <button
+            className="btn outline"
+            style={{ alignSelf: "flex-start" }}
+            onClick={() => setAggs([...aggs, { col: (meta.columns.find((c) => (c.kind === "float" || c.kind === "int") && !keys.includes(c.id)) ?? meta.columns[0]).id, fn: "mean" }])}
+          >
+            <I.plus /> Add aggregation
+          </button>
+          <div className="muted small">With no aggregation, the result counts rows per group.</div>
+        </div>
+      </>
+    );
+  if (op === "join")
+    body = (
+      <>
+        <div className="grid2">
+          <div className="field">
+            <label>Left table</label>
+            <input className="input" disabled value={meta.name} />
+          </div>
+          <div className="field">
+            <label>Right table</label>
+            <select
+              className="input"
+              value={right ?? ""}
+              onChange={(e) => {
+                setRight(e.target.value);
+                setOn([]);
+              }}
+            >
+              {tables().map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        {rightMeta && (
+          <div className="field">
+            <label>Key columns (left = right)</label>
+            {on.map((p, i) => (
+              <div key={i} style={{ display: "grid", gridTemplateColumns: "1fr 20px 1fr 28px", gap: 6, marginBottom: 6, alignItems: "center" }}>
+                <ColSelect meta={meta} value={p[0]} onChange={(v) => setOn(on.map((x, j) => (j === i ? [v!, x[1]] : x)))} />
+                <span className="muted" style={{ textAlign: "center" }}>
+                  =
+                </span>
+                <ColSelect meta={rightMeta} value={p[1]} onChange={(v) => setOn(on.map((x, j) => (j === i ? [x[0], v!] : x)))} />
+                <button className="btn icon" onClick={() => setOn(on.filter((_, j) => j !== i))}>
+                  <I.close />
+                </button>
+              </div>
+            ))}
+            <button className="btn outline" style={{ alignSelf: "flex-start" }} onClick={() => setOn([...on, [meta.columns[0].id, rightMeta.columns[0].id]])}>
+              <I.plus /> Add key pair
+            </button>
+          </div>
+        )}
+        <div className="field" style={{ maxWidth: 240 }}>
+          <label>Join type</label>
+          <div className="tabs">
+            {["inner", "left", "right", "outer"].map((h) => (
+              <button key={h} className={how === h ? "on" : ""} onClick={() => setHow(h)}>
+                {h}
+              </button>
+            ))}
+          </div>
+        </div>
+        {preview && (
+          <div className="notice">
+            {preview.distinct_keys_matched.toLocaleString()} key value{preview.distinct_keys_matched === 1 ? "" : "s"} match. {preview.left_matched.toLocaleString()} of {preview.left_rows.toLocaleString()} left rows and{" "}
+            {preview.right_matched.toLocaleString()} of {preview.right_rows.toLocaleString()} right rows have a partner.
+          </div>
+        )}
+      </>
+    );
+  if (op === "concat")
+    body = (
+      <div className="field">
+        <label>Tables to stack, in order (columns are matched by name)</label>
+        <div className="colpick">
+          {tables().map((t) => {
+            const isOn = stack.includes(t.id);
+            return (
+              <button key={t.id} className={isOn ? "on" : ""} onClick={() => setStack(isOn ? stack.filter((x) => x !== t.id) : [...stack, t.id])}>
+                {t.name}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  if (op === "transpose")
+    body = (
+      <div className="field">
+        <label>Column whose values become the new column names</label>
+        <ColSelect meta={meta} value={header} onChange={setHeader} allowNone noneLabel="(none: use row numbers)" />
+      </div>
+    );
+  if (op === "dedupe")
+    body = (
+      <>
+        <div className="field">
+          <label>Compare these columns (none selected = whole rows)</label>
+          <ColPick meta={meta} value={subset} onChange={setSubset} />
+        </div>
+        <div className="field" style={{ maxWidth: 300 }}>
+          <label>Keep</label>
+          <div className="tabs">
+            {[
+              ["first", "first"],
+              ["last", "last"],
+              ["none", "no copies"],
+            ].map(([k, l]) => (
+              <button key={k} className={keep === k ? "on" : ""} onClick={() => setKeep(k)}>
+                {l}
+              </button>
+            ))}
+          </div>
+        </div>
+        {preview?.extra_copies !== undefined && (
+          <div className="notice">
+            {preview.extra_copies.toLocaleString()} duplicate row{preview.extra_copies === 1 ? "" : "s"} will be removed from {preview.rows.toLocaleString()}.
+          </div>
+        )}
+      </>
+    );
+  void aggList;
+  return (
+    <Dialog
+      wide
+      title={
+        <>
+          {edit ? "Edit " : ""}
+          {OP_TITLES[op] ?? op} <span className="muted">· {meta.name}</span>
+        </>
+      }
+      foot={
+        <>
+          <span className="muted small" style={{ marginRight: "auto" }}>
+            {edit ? "The derived table recomputes with the new settings." : "Creates a new table, linked to its source and kept up to date."}
+          </span>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn primary" disabled={busy} onClick={go}>
+            {edit ? "Apply" : "Create table"}
+          </button>
+        </>
+      }
+    >
+      {body}
+    </Dialog>
+  );
+}
+
+// ---- formula column ------------------------------------------------------------------------------
+
+export function FormulaDialog({ cardId, col }: { cardId: string; col?: string }) {
+  const meta = getCard(cardId) as TableMeta;
+  const existing = col ? meta.columns.find((c) => c.id === col) : undefined;
+  const [name, setName] = useState(existing?.name ?? "");
+  const [text, setText] = useState(existing?.formula ?? "=");
+  const [ok, setOk] = useState(false);
+  const go = async () => {
+    const r = existing
+      ? await cmd("edit_formula_column", { card: cardId, col, text, name: name !== existing.name ? name : null })
+      : await cmd("add_formula_column", { card: cardId, name, text });
+    if (r) close();
+  };
+  return (
+    <Dialog
+      title={existing ? `Edit formula · ${existing.name}` : `New formula column · ${meta.name}`}
+      foot={
+        <>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn primary" disabled={!name.trim() || !ok} onClick={go}>
+            {existing ? "Save" : "Add column"}
+          </button>
+        </>
+      }
+    >
+      <div className="field">
+        <label>Column name</label>
+        <input className="input" autoFocus={!existing} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. km per litre" />
+      </div>
+      <div className="field">
+        <label>Formula</label>
+        <FormulaInput value={text} onChange={setText} card={cardId} col={col} autoFocus={!!existing} onSubmit={() => ok && name.trim() && go()} onCheck={setOk} />
+      </div>
+      <div className="muted small" style={{ lineHeight: 1.6 }}>
+        Columns in <span className="tk-column mono">[brackets]</span>, other tables and calc values by name{" "}
+        <span className="tk-board mono">{"{in braces}"}</span> when they have spaces, functions in <span className="tk-func mono">UPPERCASE</span>, keywords{" "}
+        <span className="tk-keyword mono">and or not in</span>. Example: <span className="mono">=IF([mpg] &gt; MEAN([mpg]), "above", "below")</span>
+      </div>
+    </Dialog>
+  );
+}
+
+// ---- conditional format -----------------------------------------------------------------------
+
+const RULES = [
+  ["scale", "Colour scale"],
+  ["bars", "Data bars"],
+  ["threshold", "Highlight cells"],
+  ["topn", "Top / bottom"],
+  ["duplicates", "Duplicates"],
+  ["formula", "Formula"],
+] as const;
+
+export function FormatDialog({ cardId, col }: { cardId: string; col?: string }) {
+  const meta = getCard(cardId) as TableMeta;
+  const [kind, setKind] = useState<string>("scale");
+  const [target, setTarget] = useState<string | null>(col ?? meta.columns.find((c) => c.kind === "float" || c.kind === "int")?.id ?? meta.columns[0].id);
+  const [color, setColor] = useState("#ff9a3d");
+  const [op, setOp] = useState(">");
+  const [value, setValue] = useState("");
+  const [n, setN] = useState(10);
+  const [bottom, setBottom] = useState(false);
+  const [text, setText] = useState("=");
+  const [unique, setUnique] = useState(false);
+  const [scale, setScale] = useState(["#f8696b", "#ffeb84", "#63be7b"]);
+  const go = async () => {
+    const num = Number(value);
+    const rule: Record<string, unknown> = { kind, col: kind === "formula" && !target ? null : target, color };
+    if (kind === "scale") rule.colors = scale;
+    if (kind === "threshold") Object.assign(rule, { op, value: value !== "" && !Number.isNaN(num) && op !== "contains" ? num : value });
+    if (kind === "topn") Object.assign(rule, { n, bottom });
+    if (kind === "duplicates") rule.unique = unique;
+    if (kind === "formula") rule.text = text;
+    const r = await cmd("add_conditional_format", { card: cardId, rule });
+    if (r) close();
+  };
+  return (
+    <Dialog
+      title={`Conditional format · ${meta.name}`}
+      foot={
+        <>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn primary" onClick={go}>
+            Add rule
+          </button>
+        </>
+      }
+    >
+      <div className="field">
+        <div className="tabs">
+          {RULES.map(([k, l]) => (
+            <button key={k} className={kind === k ? "on" : ""} onClick={() => setKind(k)}>
+              {l}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="grid2">
+        <div className="field">
+          <label>{kind === "formula" || kind === "duplicates" ? "Column (— = whole row)" : "Column"}</label>
+          <ColSelect meta={meta} value={target} onChange={setTarget} allowNone={kind === "formula" || kind === "duplicates"} />
+        </div>
+        {kind !== "scale" && (
+          <div className="field">
+            <label>Colour</label>
+            <input className="input" type="color" value={color} onChange={(e) => setColor(e.target.value)} style={{ padding: 2 }} />
+          </div>
+        )}
+        {kind === "scale" && (
+          <div className="field">
+            <label>Low · middle · high</label>
+            <div style={{ display: "flex", gap: 6 }}>
+              {scale.map((c, i) => (
+                <input key={i} className="input" type="color" value={c} onChange={(e) => setScale(scale.map((x, j) => (j === i ? e.target.value : x)))} style={{ padding: 2 }} />
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+      {kind === "threshold" && (
+        <div className="grid2">
+          <div className="field">
+            <label>Condition</label>
+            <select className="input" value={op} onChange={(e) => setOp(e.target.value)}>
+              {[">", ">=", "<", "<=", "=", "<>", "contains"].map((o) => (
+                <option key={o}>{o}</option>
+              ))}
+            </select>
+          </div>
+          <div className="field">
+            <label>Value</label>
+            <input className="input" value={value} onChange={(e) => setValue(e.target.value)} />
+          </div>
+        </div>
+      )}
+      {kind === "topn" && (
+        <div className="grid2">
+          <div className="field">
+            <label>How many</label>
+            <input className="input" type="number" value={n} onChange={(e) => setN(Number(e.target.value))} />
+          </div>
+          <div className="field">
+            <label>Which end</label>
+            <div className="tabs">
+              <button className={!bottom ? "on" : ""} onClick={() => setBottom(false)}>
+                top
+              </button>
+              <button className={bottom ? "on" : ""} onClick={() => setBottom(true)}>
+                bottom
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {kind === "duplicates" && (
+        <div className="field" style={{ maxWidth: 260 }}>
+          <div className="tabs">
+            <button className={!unique ? "on" : ""} onClick={() => setUnique(false)}>
+              duplicates
+            </button>
+            <button className={unique ? "on" : ""} onClick={() => setUnique(true)}>
+              unique values
+            </button>
+          </div>
+        </div>
+      )}
+      {kind === "formula" && (
+        <div className="field">
+          <label>Highlight where this is true</label>
+          <FormulaInput value={text} onChange={setText} card={cardId} />
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+// ---- filter popover ------------------------------------------------------------------------------
+
+export function FilterPopover({ cardId, col, x, y }: { cardId: string; col: string; x: number; y: number }) {
+  const meta = getCard(cardId) as TableMeta;
+  const cm = meta.columns.find((c) => c.id === col)!;
+  const current = meta.view.filters[col];
+  const [data, setData] = useState<any>(null);
+  const numeric = cm.kind === "int" || cm.kind === "float";
+  const [tab, setTab] = useState<string>(current?.kind ?? (numeric ? "range" : "values"));
+  const [checked, setChecked] = useState<Set<string>>(new Set());
+  const [q, setQ] = useState(current?.q ?? "");
+  const [search, setSearch] = useState("");
+  const [lo, setLo] = useState<string>(current?.min != null ? String(current.min) : "");
+  const [hi, setHi] = useState<string>(current?.max != null ? String(current.max) : "");
+  useEffect(() => {
+    kernel.call("unique_values", { card: cardId, col }).then((d) => {
+      setData(d);
+      const all = new Set<string>(d.values.map((v: any) => JSON.stringify(v.value)));
+      if (current?.kind === "values") setChecked(new Set(current.values!.map((v) => JSON.stringify(v))));
+      else setChecked(all);
+    });
+  }, []);
+  const apply = async (spec: FilterSpec | null) => {
+    await cmd("filter", { card: cardId, col, spec });
+    close();
+  };
+  const left = Math.min(x, window.innerWidth - 300);
+  const top = Math.min(y, window.innerHeight - 420);
+  const vals = (data?.values ?? []).filter((v: any) => !search || String(v.label ?? "(empty)").toLowerCase().includes(search.toLowerCase()));
+  return (
+    <div className="scrim" style={{ background: "transparent", display: "block" }} onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="popover" style={{ left, top }} onKeyDown={(e) => e.stopPropagation()}>
+        <div style={{ fontWeight: 600, marginBottom: 8 }}>
+          Filter <span className="tk-column">{cm.name}</span>
+        </div>
+        <div className="tabs">
+          {["values", ...(numeric ? ["range"] : []), "text"].map((t) => (
+            <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>
+              {t}
+            </button>
+          ))}
+        </div>
+        {tab === "values" && (
+          <>
+            <input className="input" style={{ marginTop: 8 }} placeholder="Search values" value={search} onChange={(e) => setSearch(e.target.value)} />
+            <div className="vals">
+              {!data && <div className="muted">Loading…</div>}
+              {vals.map((v: any) => {
+                const k = JSON.stringify(v.value);
+                return (
+                  <label key={k}>
+                    <input
+                      type="checkbox"
+                      checked={checked.has(k)}
+                      onChange={() => {
+                        const s = new Set(checked);
+                        if (s.has(k)) s.delete(k);
+                        else s.add(k);
+                        setChecked(s);
+                      }}
+                    />
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{v.label ?? <i className="muted">(empty)</i>}</span>
+                    <span className="c">{v.count.toLocaleString()}</span>
+                  </label>
+                );
+              })}
+              {data && data.total > data.values.length && <div className="muted small">Showing {data.values.length} of {data.total} values.</div>}
+            </div>
+            <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+              <button className="btn outline" onClick={() => setChecked(new Set(data.values.map((v: any) => JSON.stringify(v.value))))}>
+                All
+              </button>
+              <button className="btn outline" onClick={() => setChecked(new Set())}>
+                None
+              </button>
+            </div>
+          </>
+        )}
+        {tab === "range" && (
+          <div className="grid2" style={{ marginTop: 8, marginBottom: 8 }}>
+            <div className="field">
+              <label>At least {data?.min !== undefined && <span className="muted">(min {data.min})</span>}</label>
+              <input className="input num" value={lo} onChange={(e) => setLo(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>At most {data?.max !== undefined && <span className="muted">(max {data.max})</span>}</label>
+              <input className="input num" value={hi} onChange={(e) => setHi(e.target.value)} />
+            </div>
+          </div>
+        )}
+        {tab === "text" && (
+          <div className="field" style={{ marginTop: 8 }}>
+            <label>Contains (case-insensitive)</label>
+            <input className="input" autoFocus value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
+          <button className="btn" onClick={() => apply(null)} disabled={!current}>
+            Clear
+          </button>
+          <button
+            className="btn primary"
+            onClick={() => {
+              if (tab === "values") {
+                const all = data.values.length === checked.size && data.total === data.values.length;
+                apply(all ? null : { kind: "values", values: [...checked].map((k) => JSON.parse(k)) });
+              } else if (tab === "range") apply({ kind: "range", min: lo === "" ? null : Number(lo), max: hi === "" ? null : Number(hi) });
+              else apply(q ? { kind: "text", q } : null);
+            }}
+          >
+            Apply
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---- file browser (browser development mode; Tauri uses native dialogs) ---------------------------
+
+export function FilesDialog({ d }: { d: Extract<ReturnType<typeof useStore.getState>["dialog"], { kind: "files" }> }) {
+  const hello = useStore((s) => s.hello);
+  const [dir, setDir] = useState<any>(null);
+  const [path, setPath] = useState<string>(() => {
+    try {
+      return localStorage.getItem("st-last-dir") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [name, setName] = useState(d.defaultName ?? "");
+  const [sel, setSel] = useState<string | null>(null);
+  const saving = d.mode === "save" || d.mode === "export" || d.mode === "script";
+  const load = (p: string | null) =>
+    call("list_dir", { path: p }).then((r) => {
+      if (!r) return;
+      setDir(r);
+      try {
+        localStorage.setItem("st-last-dir", r.path);
+      } catch {
+        /* ignore */
+      }
+    });
+  useEffect(() => {
+    load(path || hello?.cwd || null);
+  }, []);
+  const finish = (p: string | null) => {
+    useStore.setState({ dialog: null });
+    d.onPick(p ?? "");
+  };
+  const entries = (dir?.entries ?? []).filter((e: any) => e.dir || !d.ext || d.ext.some((x) => e.name.toLowerCase().endsWith("." + x)));
+  return (
+    <Dialog
+      title={d.title}
+      onClose={() => finish(null)}
+      foot={
+        <>
+          {saving && <input className="input" style={{ marginRight: "auto", maxWidth: 280 }} value={name} onChange={(e) => setName(e.target.value)} />}
+          <button className="btn" onClick={() => finish(null)}>
+            Cancel
+          </button>
+          <button className="btn primary" disabled={saving ? !name : !sel} onClick={() => finish(saving ? `${dir.path}/${name}` : sel)}>
+            {saving ? "Save" : "Open"}
+          </button>
+        </>
+      }
+    >
+      <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+        <button className="btn outline" onClick={() => load(dir?.parent)}>
+          ↑
+        </button>
+        <input
+          className="input mono"
+          value={path || dir?.path || ""}
+          onChange={(e) => setPath(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && load(path)}
+        />
+      </div>
+      <div className="files">
+        {entries.map((e: any) => {
+          const full = `${dir.path}/${e.name}`;
+          return (
+            <div
+              key={e.name}
+              className={sel === full ? "on" : ""}
+              onClick={() => (e.dir ? load(full) : (setSel(full), setName(e.name)))}
+              onDoubleClick={() => !e.dir && finish(full)}
+            >
+              <span className={e.dir ? "d" : ""}>{e.dir ? "▸" : " "}</span>
+              <span>{e.name}</span>
+              <span className="muted small" style={{ marginLeft: "auto" }}>
+                {e.size != null ? `${(e.size / 1024).toFixed(1)} KB` : ""}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </Dialog>
+  );
+}
+
+export function ScriptDialog({ text }: { text: string }) {
+  return (
+    <Dialog
+      wide
+      title="Board as a pandas script"
+      foot={
+        <>
+          <button
+            className="btn"
+            onClick={() => {
+              navigator.clipboard.writeText(text);
+              toast("ok", "Copied");
+            }}
+          >
+            Copy
+          </button>
+          <button
+            className="btn primary"
+            onClick={() => {
+              close();
+              saveScript();
+            }}
+          >
+            Save as .py…
+          </button>
+        </>
+      }
+    >
+      <pre className="code-block mono" style={{ maxHeight: "60vh" }}>
+        {text}
+      </pre>
+    </Dialog>
+  );
+}
+
+export function ConfirmDialog({ title, body, ok, onOk }: { title: string; body: string; ok: string; onOk: () => void }) {
+  return (
+    <Dialog
+      title={title}
+      foot={
+        <>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button
+            className="btn primary"
+            autoFocus
+            onClick={() => {
+              onOk();
+              close();
+            }}
+          >
+            {ok}
+          </button>
+        </>
+      }
+    >
+      {body}
+    </Dialog>
+  );
+}
+
+export function PromptDialog({ title, label, value, ok, onOk }: { title: string; label: string; value: string; ok: string; onOk: (v: string) => void }) {
+  const [v, setV] = useState(value);
+  const go = () => {
+    if (!v.trim()) return;
+    close();
+    onOk(v);
+  };
+  return (
+    <Dialog
+      title={title}
+      foot={
+        <>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn primary" onClick={go}>
+            {ok}
+          </button>
+        </>
+      }
+    >
+      <div className="field">
+        <label>{label}</label>
+        <input className="input" autoFocus value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} onFocus={(e) => e.target.select()} />
+      </div>
+    </Dialog>
+  );
+}
+
+export function ConsoleDialog() {
+  const [code, setCode] = useState("");
+  const [log, setLog] = useState<{ kind: string; text: string }[]>([]);
+  const names = useMemo(() => tables().map((t) => t.name), []);
+  const run = async () => {
+    if (!code.trim()) return;
+    const c = code;
+    setCode("");
+    setLog((l) => [...l, { kind: "in", text: ">>> " + c }]);
+    const r = await call("run_code", { code: c });
+    if (!r) return;
+    setLog((l) => [
+      ...l,
+      ...(r.stdout ? [{ kind: "out", text: r.stdout }] : []),
+      ...(r.value ? [{ kind: "out", text: r.value }] : []),
+      ...(r.error ? [{ kind: "err", text: r.error }] : []),
+    ]);
+  };
+  return (
+    <Dialog wide title="Python console (the board's IPython kernel)">
+      <div className="muted small" style={{ marginBottom: 8 }}>
+        Tables are variables named after their cards (snake_case): {names.join(", ") || "none yet"}. Changes made here do not flow back to the board.
+      </div>
+      <div className="console-out mono">
+        {log.map((l, i) => (
+          <div key={i} className={l.kind}>
+            {l.text}
+          </div>
+        ))}
+      </div>
+      <textarea
+        className="input mono"
+        style={{ marginTop: 8, height: 64 }}
+        value={code}
+        autoFocus
+        placeholder="mpg.describe()   (Enter runs, Shift+Enter for a new line)"
+        onChange={(e) => setCode(e.target.value)}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            run();
+          }
+        }}
+      />
+    </Dialog>
+  );
+}
+
+export function Dialogs() {
+  const d = useStore((s) => s.dialog);
+  if (!d) return null;
+  switch (d.kind) {
+    case "import":
+      return <ImportDialog path={d.path} />;
+    case "reshape":
+      return <ReshapeDialog op={d.op} cardId={d.card} edit={d.edit} />;
+    case "formula":
+      return <FormulaDialog cardId={d.card} col={d.col} />;
+    case "format":
+      return <FormatDialog cardId={d.card} col={d.col} />;
+    case "filter":
+      return <FilterPopover cardId={d.card} col={d.col} x={d.x} y={d.y} />;
+    case "files":
+      return <FilesDialog d={d} />;
+    case "script":
+      return <ScriptDialog text={d.text} />;
+    case "confirm":
+      return <ConfirmDialog {...d} />;
+    case "prompt":
+      return <PromptDialog {...d} />;
+    case "console":
+      return <ConsoleDialog />;
+    default:
+      return null;
+  }
+}

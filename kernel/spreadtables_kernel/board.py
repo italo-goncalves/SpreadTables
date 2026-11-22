@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import time
+import uuid
 from typing import Any, Callable
 
 import numpy as np
@@ -222,6 +223,7 @@ class Board:
         self.path: str | None = None
         self.modified = False
         self.namespace_hook: Callable[[dict], None] | None = None
+        self.epoch = uuid.uuid4().hex[:12]   # changes whenever a different board is loaded
 
     # ---- lookup --------------------------------------------------------------------
 
@@ -1369,7 +1371,7 @@ class Board:
         edges = self.edges()
         for c in self.cards.values():
             d: dict = {"id": c.id, "kind": c.kind, "name": c.name, "x": c.x, "y": c.y, "w": c.w, "h": c.h,
-                       "version": c.version, "error": c.error, "dirty": c.id in self.dirty}
+                       "version": c.version, "error": c.error, "dirty": c.id in self.dirty, "epoch": self.epoch}
             if isinstance(c, TableCard):
                 formulas = {f["col"]: f for f in c.formulas}
                 cols = []
@@ -1400,7 +1402,7 @@ class Board:
         return {"cards": out, "edges": edges, "can_undo": bool(self.undo_stack), "can_redo": bool(self.redo_stack),
                 "undo_label": self.undo_stack[-1][0] if self.undo_stack else None,
                 "redo_label": self.redo_stack[-1][0] if self.redo_stack else None,
-                "path": self.path, "modified": self.modified}
+                "path": self.path, "modified": self.modified, "epoch": self.epoch}
 
     def changes(self, card: str) -> list[dict]:
         c = self.card(card)

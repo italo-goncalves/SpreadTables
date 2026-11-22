@@ -66,6 +66,8 @@ def load(path: str, board: Board) -> None:
             raise ValueError("This is not a SpreadTables board file.")
         if doc.get("version", 0) > FORMAT_VERSION:
             raise ValueError("This board was saved by a newer version of SpreadTables.")
+        import uuid
+        board.epoch = uuid.uuid4().hex[:12]
         board.cards.clear()
         board.undo_stack.clear()
         board.redo_stack.clear()

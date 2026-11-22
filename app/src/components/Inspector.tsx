@@ -1,0 +1,492 @@
+import { useEffect, useState } from "react";
+import { reshape } from "../actions";
+import { FormulaInput } from "../formula/FormulaInput";
+import { kernel } from "../kernel/client";
+import { card as getCard, cmd, useStore } from "../store";
+import type { CalcMeta, PlotMeta, TableMeta } from "../types";
+import { I } from "./icons";
+
+function fmt(v: unknown) {
+  if (v === null || v === undefined) return "—";
+  if (typeof v === "number") return Number.isInteger(v) ? v.toLocaleString() : Number(v.toPrecision(5)).toLocaleString();
+  return String(v);
+}
+
+function recipeSummary(t: TableMeta) {
+  const r = t.origin.recipe!;
+  const name = (cid: string, card = r.inputs[0]) => {
+    const c = getCard(card) as TableMeta | undefined;
+    return c?.columns.find((x) => x.id === cid)?.name ?? cid;
+  };
+  const list = (k: string) => ((r[k] as string[]) ?? []).map((x) => name(x)).join(", ") || "—";
+  switch (r.op) {
+    case "pivot":
+      return [["rows", list("index")], ["columns", list("columns")], ["values", list("values")], ["aggregation", String(r.agg)]];
+    case "melt":
+      return [["identifiers", list("id_vars")], ["values", list("value_vars") === "—" ? "all others" : list("value_vars")]];
+    case "group_by":
+      return [["keys", list("keys")], ["aggregations", ((r.aggs as any[]) ?? []).map((a) => `${a.fn}(${name(a.col)})`).join(", ") || "row count"]];
+    case "join":
+      return [
+        ["type", String(r.how)],
+        ["keys", ((r.on as [string, string][]) ?? []).map(([a, b]) => `${name(a)} = ${name(b, r.inputs[1])}`).join(", ")],
+      ];
+    case "dedupe":
+      return [["columns", list("subset") === "—" ? "whole rows" : list("subset")], ["keep", String(r.keep)]];
+    case "view":
+      return [["filters", String(Object.keys((r.filters as object) ?? {}).length)], ["sort keys", String(((r.sort as unknown[]) ?? []).length)]];
+    default:
+      return [];
+  }
+}
+
+function ColumnSection({ t, colId }: { t: TableMeta; colId: string }) {
+  const c = t.columns.find((x) => x.id === colId);
+  const [name, setName] = useState(c?.name ?? "");
+  const [stats, setStats] = useState<any>(null);
+  const [text, setText] = useState(c?.formula ?? "");
+  useEffect(() => setName(c?.name ?? ""), [c?.name]);
+  useEffect(() => setText(c?.formula ?? ""), [c?.formula]);
+  useEffect(() => {
+    kernel.call("column_summary", { card: t.id }).then((s) => setStats(s[colId])).catch(() => setStats(null));
+  }, [t.id, t.version, colId]);
+  if (!c) return null;
+  return (
+    <div className="insp-sec">
+      <h4>
+        Column <span className="tk-column mono" style={{ textTransform: "none", letterSpacing: 0 }}>{c.name}</span>
+      </h4>
+      <div className="field">
+        <label>Name</label>
+        <input
+          className="input"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter" && name !== c.name) cmd("rename_column", { card: t.id, col: c.id, name });
+          }}
+          onBlur={() => name !== c.name && cmd("rename_column", { card: t.id, col: c.id, name })}
+        />
+      </div>
+      {!c.formula && !t.derived && (
+        <div className="field">
+          <label>Type</label>
+          <select className="input" value={c.kind} onChange={(e) => cmd("retype_column", { card: t.id, col: c.id, kind: e.target.value })}>
+            {["text", "int", "float", "bool", "date"].map((k) => (
+              <option key={k}>{k}</option>
+            ))}
+            {c.kind === "other" && <option>other</option>}
+          </select>
+        </div>
+      )}
+      {c.formula && (
+        <div className="field">
+          <label>Formula</label>
+          <FormulaInput value={text} onChange={setText} card={t.id} col={c.id} onSubmit={() => text !== c.formula && cmd("edit_formula_column", { card: t.id, col: c.id, text })} />
+          {c.formula_error && <div className="fx-msg err">{c.formula_error}</div>}
+        </div>
+      )}
+      {stats && (
+        <>
+          <div className="stat-grid">
+            <div className="stat">
+              <div className="l">type</div>
+              <div className="n">{stats.kind}</div>
+            </div>
+            <div className="stat">
+              <div className="l">missing</div>
+              <div className="n">{fmt(stats.missing)}</div>
+            </div>
+            <div className="stat">
+              <div className="l">count</div>
+              <div className="n">{fmt(stats.count)}</div>
+            </div>
+            <div className="stat">
+              <div className="l">unique</div>
+              <div className="n">{fmt(stats.unique)}</div>
+            </div>
+            {stats.mean !== undefined && (
+              <>
+                <div className="stat">
+                  <div className="l">mean</div>
+                  <div className="n">{fmt(stats.mean)}</div>
+                </div>
+                <div className="stat">
+                  <div className="l">std</div>
+                  <div className="n">{fmt(stats.std)}</div>
+                </div>
+              </>
+            )}
+            {stats.min !== undefined && (
+              <>
+                <div className="stat">
+                  <div className="l">min</div>
+                  <div className="n">{fmt(stats.min)}</div>
+                </div>
+                <div className="stat">
+                  <div className="l">max</div>
+                  <div className="n">{fmt(stats.max)}</div>
+                </div>
+              </>
+            )}
+          </div>
+          {stats.hist && (
+            <div className="hist" title={stats.hist_labels ? stats.hist_labels.join(", ") : undefined}>
+              {stats.hist.map((n: number, i: number) => (
+                <div key={i} style={{ height: `${(n / Math.max(...stats.hist, 1)) * 100}%` }} title={stats.hist_labels ? `${stats.hist_labels[i]}: ${n}` : String(n)} />
+              ))}
+            </div>
+          )}
+          {stats.top && (
+            <div className="topvals">
+              {stats.top.map(([k, n]: [string, number]) => (
+                <div key={k}>
+                  <div style={{ display: "flex", justifyContent: "space-between" }}>
+                    <span>{k}</span>
+                    <span className="muted num">{n.toLocaleString()}</span>
+                  </div>
+                  <div className="bar" style={{ width: `${(n / stats.count) * 100}%` }} />
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+      <div style={{ display: "flex", gap: 6, marginTop: 10, flexWrap: "wrap" }}>
+        <button className="btn outline" onClick={() => cmd("sort", { card: t.id, keys: [[c.id, true]] })}>
+          Sort ↑
+        </button>
+        <button className="btn outline" onClick={() => cmd("sort", { card: t.id, keys: [[c.id, false]] })}>
+          Sort ↓
+        </button>
+        <button
+          className="btn outline"
+          onClick={(e) => {
+            const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+            useStore.setState({ dialog: { kind: "filter", card: t.id, col: c.id, x: r.left - 300, y: r.top } });
+          }}
+        >
+          <I.filter /> Filter
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Changes({ t }: { t: TableMeta }) {
+  const [list, setList] = useState<any[]>([]);
+  useEffect(() => {
+    kernel.call("changes", { card: t.id }).then(setList).catch(() => setList([]));
+  }, [t.id, t.version, t.edits]);
+  if (!list.length) return null;
+  return (
+    <div className="insp-sec">
+      <h4>Changes ({list.length})</h4>
+      {[...list].reverse().slice(0, 60).map((c) => (
+        <div className="change" key={c.n}>
+          <span>{c.description}</span>
+          {c.revertable ? (
+            <button className="btn" style={{ height: 20, fontSize: 11 }} onClick={() => cmd("revert_edit", { card: t.id, n: c.n })}>
+              revert
+            </button>
+          ) : (
+            <span />
+          )}
+          <code className="mono">{c.code}</code>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function TableInspector({ t }: { t: TableMeta }) {
+  const selCol = useStore((s) => s.selectedCol);
+  const src = t.derived ? t.origin.recipe!.inputs.map((i) => getCard(i)?.name).join(" + ") : null;
+  return (
+    <>
+      <div className="insp-head">
+        <h3>{t.name}</h3>
+        <div className="sub">
+          {t.derived ? (
+            <>
+              <span style={{ color: "var(--st-orange)" }}>{String(t.origin.recipe?.op).replace("_", " ")}</span> of {src}
+              {t.frozen && " · frozen"}
+            </>
+          ) : t.origin.file ? (
+            <span title={t.origin.file}>source · {t.origin.file.split("/").pop()}</span>
+          ) : (
+            "source table"
+          )}
+          {" · "}
+          {t.nrows.toLocaleString()} rows × {t.columns.length} columns
+        </div>
+      </div>
+      {selCol?.card === t.id && <ColumnSection t={t} colId={selCol.col} />}
+      {t.derived && (
+        <div className="insp-sec">
+          <h4>
+            Recipe
+            <button className="btn outline" onClick={() => reshape(String(t.origin.recipe!.op), t.origin.recipe!.inputs[0], t.id)}>
+              Edit
+            </button>
+          </h4>
+          <div className="kv">
+            {recipeSummary(t).map(([k, v]) => (
+              <>
+                <span className="k" key={k + "k"}>
+                  {k}
+                </span>
+                <span className="v" key={k + "v"} title={v}>
+                  {v}
+                </span>
+              </>
+            ))}
+          </div>
+          <div style={{ display: "flex", gap: 6, marginTop: 10 }}>
+            <button className="btn outline" onClick={() => cmd(t.frozen ? "unfreeze" : "freeze", { card: t.id })}>
+              <I.snow /> {t.frozen ? "Unfreeze" : "Freeze"}
+            </button>
+            <button className="btn outline" onClick={() => cmd("detach", { card: t.id })}>
+              <I.unlink /> Detach
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="insp-sec">
+        <h4>
+          Formula columns
+          <button className="btn outline" onClick={() => useStore.setState({ dialog: { kind: "formula", card: t.id } })}>
+            <I.plus /> Add
+          </button>
+        </h4>
+        {t.columns.filter((c) => c.formula).length === 0 && <div className="muted small">None yet. A formula column is computed from the other columns and recomputes on every change.</div>}
+        {t.columns
+          .filter((c) => c.formula)
+          .map((c) => (
+            <div key={c.id} style={{ marginBottom: 8, cursor: "pointer" }} onClick={() => useStore.setState({ dialog: { kind: "formula", card: t.id, col: c.id } })}>
+              <div className="tk-column" style={{ display: "inline-block", padding: "0 4px", fontWeight: 600 }}>
+                {c.name}
+              </div>
+              <div className="mono small muted" style={{ wordBreak: "break-all" }}>
+                {c.formula}
+              </div>
+              {c.formula_error && <div className="fx-msg err">{c.formula_error}</div>}
+            </div>
+          ))}
+      </div>
+      <div className="insp-sec">
+        <h4>
+          Conditional formats
+          <button className="btn outline" onClick={() => useStore.setState({ dialog: { kind: "format", card: t.id } })}>
+            <I.plus /> Add
+          </button>
+        </h4>
+        {t.view.formats.length === 0 && <div className="muted small">No rules.</div>}
+        {t.view.formats.map((r) => (
+          <div className="rule" key={r.id}>
+            <span className="swatch" style={{ background: r.kind === "scale" ? `linear-gradient(90deg, ${(r.colors ?? ["#f8696b", "#ffeb84", "#63be7b"]).join(",")})` : r.color }} />
+            <span>
+              {r.kind} · {r.col ? t.columns.find((c) => c.id === r.col)?.name ?? "?" : "whole row"}
+              {r.kind === "threshold" && ` ${r.op} ${String(r.value)}`}
+              {r.kind === "topn" && ` ${r.bottom ? "bottom" : "top"} ${r.n}`}
+              {r.kind === "formula" && <span className="mono"> {r.text}</span>}
+            </span>
+            <button className="btn icon" style={{ marginLeft: "auto" }} onClick={() => cmd("remove_conditional_format", { card: t.id, rule: r.id })}>
+              <I.close />
+            </button>
+          </div>
+        ))}
+      </div>
+      {t.import_changes.length > 0 && (
+        <div className="insp-sec">
+          <h4>Names fixed on import</h4>
+          {t.import_changes.map((c) => (
+            <div key={c} className="small muted">
+              {c}
+            </div>
+          ))}
+        </div>
+      )}
+      {!t.derived && <Changes t={t} />}
+    </>
+  );
+}
+
+function PlotInspector({ p }: { p: PlotMeta }) {
+  const t = getCard(p.input) as TableMeta | undefined;
+  const tables = useStore((s) => s.board.cards.filter((c): c is TableMeta => c.kind === "table"));
+  const marks = useStore((s) => s.hello?.marks ?? ["point", "line", "bar", "area", "histogram", "box", "heatmap"]);
+  const set = (spec: Partial<PlotMeta["spec"]>) => cmd("edit_plot", { card: p.id, spec });
+  const sel = (v: string | null, on: (v: string | null) => void, none = true) => (
+    <select className="input" value={v ?? ""} onChange={(e) => on(e.target.value || null)}>
+      {none && <option value="">—</option>}
+      {t?.columns.map((c) => (
+        <option key={c.id} value={c.id}>
+          {c.name}
+        </option>
+      ))}
+    </select>
+  );
+  return (
+    <>
+      <div className="insp-head">
+        <h3>{p.name}</h3>
+        <div className="sub">plot of {t?.name ?? "—"}</div>
+      </div>
+      <div className="insp-sec">
+        <div className="field">
+          <label>Table</label>
+          <select className="input" value={p.input ?? ""} onChange={(e) => cmd("set_plot_input", { card: p.id, input: e.target.value })}>
+            {tables.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label>Mark</label>
+          <div className="colpick">
+            {marks.map((m) => (
+              <button key={m} className={p.spec.mark === m ? "on" : ""} onClick={() => set({ mark: m })}>
+                {m}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="field">
+          <label>x</label>
+          {sel(p.spec.x, (v) => set({ x: v }), false)}
+        </div>
+        {p.spec.mark !== "histogram" && (
+          <div className="field">
+            <label>y {p.spec.mark !== "heatmap" && "(several = one series each)"}</label>
+            <div className="colpick">
+              {t?.columns.map((c) => {
+                const on = p.spec.y.includes(c.id);
+                return (
+                  <button key={c.id} className={on ? "on" : ""} onClick={() => set({ y: on ? p.spec.y.filter((x) => x !== c.id) : [...p.spec.y, c.id] })}>
+                    {c.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        <div className="grid2">
+          <div className="field">
+            <label>colour</label>
+            {sel(p.spec.color, (v) => set({ color: v }))}
+          </div>
+          {p.spec.mark === "point" && (
+            <div className="field">
+              <label>size</label>
+              {sel(p.spec.size, (v) => set({ size: v }))}
+            </div>
+          )}
+        </div>
+        {["bar", "line", "area"].includes(p.spec.mark) && (
+          <div className="field">
+            <label>aggregate y</label>
+            <select className="input" value={p.spec.agg} onChange={(e) => set({ agg: e.target.value })}>
+              {["none", "sum", "mean", "median", "min", "max", "count"].map((a) => (
+                <option key={a}>{a}</option>
+              ))}
+            </select>
+          </div>
+        )}
+        {p.spec.mark === "histogram" && (
+          <div className="field">
+            <label>bins</label>
+            <input className="input" type="number" min={2} max={200} value={p.spec.bins} onChange={(e) => set({ bins: Number(e.target.value) })} />
+          </div>
+        )}
+        <div className="muted small">Hover a series to see the columns it comes from highlighted in the table.</div>
+      </div>
+    </>
+  );
+}
+
+function CalcInspector({ c }: { c: CalcMeta }) {
+  return (
+    <>
+      <div className="insp-head">
+        <h3>{c.name}</h3>
+        <div className="sub">calc card · {c.values.length} named values</div>
+      </div>
+      <div className="insp-sec">
+        <div className="muted small" style={{ lineHeight: 1.6 }}>
+          Values are referred to by name in any formula on the board. Names with spaces or symbols are written in braces, for example{" "}
+          <span className="tk-board mono">{"{mean mpg}"}</span>. Double-click a formula to edit it, or a name to rename it.
+        </div>
+      </div>
+      <div className="insp-sec">
+        {c.values.map((v) => (
+          <div key={v.id} style={{ marginBottom: 8 }}>
+            <span className="tk-board" style={{ padding: "0 4px", fontWeight: 600 }}>
+              {v.name}
+            </span>{" "}
+            = <b className="num">{v.error ? "error" : fmt(v.value)}</b>
+            <div className="mono small muted">{v.text}</div>
+            {v.error && <div className="fx-msg err">{v.error}</div>}
+          </div>
+        ))}
+      </div>
+    </>
+  );
+}
+
+export function Inspector() {
+  const selected = useStore((s) => s.selected);
+  const c = useStore((s) => s.board.cards.find((x) => x.id === s.selected));
+  const board = useStore((s) => s.board);
+  if (!selected || !c) {
+    const nt = board.cards.filter((x) => x.kind === "table").length;
+    return (
+      <aside className="inspector">
+        <div className="insp-head">
+          <h3>Board</h3>
+          <div className="sub">
+            {nt} table{nt === 1 ? "" : "s"} · {board.cards.length - nt} other card{board.cards.length - nt === 1 ? "" : "s"} · {board.edges.length} link{board.edges.length === 1 ? "" : "s"}
+          </div>
+        </div>
+        <div className="insp-sec small" style={{ lineHeight: 1.8 }}>
+          <h4>Shortcuts</h4>
+          <div className="kv">
+            <span className="k">Ctrl K</span>
+            <span>Command palette</span>
+            <span className="k">Ctrl I</span>
+            <span>Import a file</span>
+            <span className="k">Ctrl Z / Y</span>
+            <span>Undo / redo</span>
+            <span className="k">Ctrl S</span>
+            <span>Save the board</span>
+            <span className="k">Ctrl D</span>
+            <span>Fill down</span>
+            <span className="k">Shift F</span>
+            <span>Fit the board</span>
+            <span className="k">Ctrl scroll</span>
+            <span>Zoom</span>
+          </div>
+        </div>
+        <div className="insp-sec small muted" style={{ lineHeight: 1.6 }}>
+          Select a card to see its recipe, formulas, formats and change log. Click a column header to inspect the column.
+        </div>
+      </aside>
+    );
+  }
+  return (
+    <aside className="inspector" onKeyDown={(e) => e.stopPropagation()}>
+      {c.kind === "table" && <TableInspector t={c} />}
+      {c.kind === "plot" && <PlotInspector p={c} />}
+      {c.kind === "calc" && <CalcInspector c={c} />}
+      {c.error && (
+        <div className="insp-sec">
+          <h4>Error</h4>
+          <div className="fx-msg err">{c.error}</div>
+        </div>
+      )}
+    </aside>
+  );
+}

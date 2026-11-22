@@ -1,0 +1,126 @@
+import { ReactFlowProvider } from "@xyflow/react";
+import { useEffect } from "react";
+import { importFile, openBoard, saveBoard } from "./actions";
+import { Board } from "./components/Board";
+import { MenuLayer, Palette, StatusBar, Toasts, TopBar } from "./components/Chrome";
+import { Inspector } from "./components/Inspector";
+import { Dialogs } from "./dialogs/Dialogs";
+import { isTauri } from "./kernel/client";
+import { redo, undo, useStore } from "./store";
+
+function isTyping(e: KeyboardEvent) {
+  const t = e.target as HTMLElement | null;
+  if (!t) return false;
+  const tag = t.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t.isContentEditable || !!t.closest(".gdg-overlay-editor, .gdg-growing-entry");
+}
+
+export default function App() {
+  const theme = useStore((s) => s.theme);
+  const ks = useStore((s) => s.kernelState);
+  const hello = useStore((s) => s.hello);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+      if (mod && k === "k") {
+        e.preventDefault();
+        useStore.setState((s) => ({ paletteOpen: !s.paletteOpen }));
+        return;
+      }
+      if (mod && k === "s") {
+        e.preventDefault();
+        saveBoard(e.shiftKey);
+        return;
+      }
+      if (mod && k === "o") {
+        e.preventDefault();
+        openBoard();
+        return;
+      }
+      if (mod && k === "i") {
+        e.preventDefault();
+        importFile();
+        return;
+      }
+      if (isTyping(e) || useStore.getState().dialog) return;
+      if (mod && k === "z" && !e.shiftKey) {
+        e.preventDefault();
+        undo();
+      } else if (mod && (k === "y" || (k === "z" && e.shiftKey))) {
+        e.preventDefault();
+        redo();
+      } else if (e.shiftKey && k === "f" && !mod) {
+        window.dispatchEvent(new Event("st-fit"));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // drag and drop files onto the window (desktop only: browsers do not expose paths)
+  useEffect(() => {
+    if (!isTauri) return;
+    let un: (() => void) | undefined;
+    import("@tauri-apps/api/webview").then(async ({ getCurrentWebview }) => {
+      un = await getCurrentWebview().onDragDropEvent((ev) => {
+        if (ev.payload.type === "drop") {
+          const p = ev.payload.paths[0];
+          if (!p) return;
+          if (p.endsWith(".spreadtables")) {
+            import("./store").then(({ call }) => call("open_board", { path: p }));
+          } else importFile(p);
+        }
+      });
+    });
+    return () => un?.();
+  }, []);
+
+  // warn before closing with unsaved changes (browser)
+  useEffect(() => {
+    const h = (e: BeforeUnloadEvent) => {
+      const b = useStore.getState().board;
+      if (b.modified && b.cards.length) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", h);
+    return () => window.removeEventListener("beforeunload", h);
+  }, []);
+
+  return (
+    <ReactFlowProvider>
+      <div className="app">
+        <TopBar />
+        <Board />
+        <Inspector />
+        <StatusBar />
+      </div>
+      <Dialogs />
+      <MenuLayer />
+      <Palette />
+      <Toasts />
+      {!hello && (
+        <div className="splash">
+          <div>
+            <img src="/icon.svg" alt="" />
+            <div style={{ fontWeight: 600, fontSize: 15, marginBottom: 4 }}>
+              <span style={{ color: "var(--st-orange)" }}>Spread</span>
+              <span style={{ color: "var(--st-green)" }}>Tables</span>
+            </div>
+            <div>
+              {ks === "lost"
+                ? isTauri
+                  ? "The Python kernel did not start. Check that the kernel environment exists (see README)."
+                  : "Waiting for the kernel on ws://127.0.0.1:8977 — run `npm run kernel` in app/."
+                : "Starting the pandas kernel…"}
+            </div>
+          </div>
+        </div>
+      )}
+    </ReactFlowProvider>
+  );
+}

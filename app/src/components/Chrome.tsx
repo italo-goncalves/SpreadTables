@@ -1,0 +1,313 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  countDuplicates,
+  exportTables,
+  importFile,
+  newBoard,
+  newCalc,
+  newPlot,
+  newTable,
+  openBoard,
+  reshape,
+  restartKernel,
+  saveBoard,
+  saveScript,
+  showScript,
+  summaryStats,
+} from "../actions";
+import { isTauri } from "../kernel/client";
+import { card as getCard, cmd, redo, S, tables, undo, useStore } from "../store";
+import type { TableMeta } from "../types";
+import { I } from "./icons";
+
+export function TopBar() {
+  const b = useStore((s) => s.board);
+  const theme = useStore((s) => s.theme);
+  const name = b.path ? b.path.split("/").pop() : "Untitled board";
+  return (
+    <header className="topbar">
+      <div className="wordmark">
+        <img src="/icon.svg" alt="" />
+        <span>
+          <span className="a">Spread</span>
+          <span className="b">Tables</span>
+        </span>
+      </div>
+      <div className="filename" title={b.path ?? undefined}>
+        {name}
+        {b.modified && b.cards.length > 0 && <span className="dot"> ●</span>}
+      </div>
+      <button className="btn icon" title="Open board (Ctrl O)" onClick={() => openBoard()}>
+        <I.open />
+      </button>
+      <button className="btn icon" title="Save board (Ctrl S)" onClick={() => saveBoard()}>
+        <I.save />
+      </button>
+      <div className="sep" />
+      <button className="btn icon" disabled={!b.can_undo} title={b.undo_label ? `Undo ${b.undo_label.replaceAll("_", " ")} (Ctrl Z)` : "Undo"} onClick={() => undo()}>
+        <I.undo />
+      </button>
+      <button className="btn icon" disabled={!b.can_redo} title={b.redo_label ? `Redo ${b.redo_label.replaceAll("_", " ")} (Ctrl Y)` : "Redo"} onClick={() => redo()}>
+        <I.redo />
+      </button>
+      <div className="sep" />
+      <button className="btn" onClick={() => importFile()} title="Import CSV, TSV or Excel (Ctrl I)">
+        <I.import /> Import
+      </button>
+      <button className="btn" onClick={() => newTable()}>
+        <I.table /> Table
+      </button>
+      <button className="btn" onClick={() => newCalc()}>
+        <I.calc /> Calc
+      </button>
+      <div className="spacer" />
+      <button className="btn outline" onClick={() => useStore.setState({ paletteOpen: true })} title="Command palette">
+        <I.search /> Commands <span className="kbd">Ctrl K</span>
+      </button>
+      <button className="btn icon" title="Board as pandas code" onClick={() => showScript()}>
+        <I.code />
+      </button>
+      <button className="btn icon" title="Python console" onClick={() => useStore.setState({ dialog: { kind: "console" } })}>
+        <I.console />
+      </button>
+      <button
+        className="btn icon"
+        title={theme === "dark" ? "Light theme" : "Dark theme"}
+        onClick={() => {
+          const t = theme === "dark" ? "light" : "dark";
+          try {
+            localStorage.setItem("st-theme", t);
+          } catch {
+            /* ignore */
+          }
+          useStore.setState({ theme: t });
+        }}
+      >
+        {theme === "dark" ? <I.sun /> : <I.moon />}
+      </button>
+    </header>
+  );
+}
+
+export function StatusBar() {
+  const ks = useStore((s) => s.kernelState);
+  const sel = useStore((s) => s.selection);
+  const c = useStore((s) => s.board.cards.find((x) => x.id === s.selected));
+  const ms = useStore((s) => s.lastMs);
+  const progress = useStore((s) => Object.values(s.progress)[0]);
+  const fmt = (n: number) => (Math.abs(n) >= 1e6 || Number.isInteger(n) ? n.toLocaleString() : Number(n.toPrecision(6)).toLocaleString());
+  return (
+    <footer className="statusbar">
+      <span>
+        <span className={`status-dot ${ks}`} />
+        {ks === "ready" ? "kernel ready" : ks === "connecting" ? "starting kernel…" : "kernel stopped"}
+      </span>
+      {c?.kind === "table" && (
+        <span>
+          {c.name}: {c.nview.toLocaleString()} {c.nview !== c.nrows ? `of ${c.nrows.toLocaleString()} ` : ""}rows
+        </span>
+      )}
+      {progress && <span style={{ color: "var(--st-orange)" }}>{progress}</span>}
+      <div className="right">
+        {sel && sel.count > 1 && (
+          <>
+            <span>count {sel.count.toLocaleString()}</span>
+            {sel.sum !== undefined && <span>sum {fmt(sel.sum)}</span>}
+            {sel.mean !== undefined && <span>mean {fmt(sel.mean)}</span>}
+          </>
+        )}
+        {ms !== null && <span>{ms < 1 ? "<1" : Math.round(ms)} ms</span>}
+        <span>{isTauri ? "desktop" : "browser"}</span>
+      </div>
+    </footer>
+  );
+}
+
+export function MenuLayer() {
+  const m = useStore((s) => s.menu);
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  useEffect(() => {
+    if (!m) return;
+    const close = () => useStore.setState({ menu: null });
+    const t = setTimeout(() => {
+      window.addEventListener("mousedown", close);
+      window.addEventListener("wheel", close);
+    });
+    const k = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("keydown", k);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("wheel", close);
+      window.removeEventListener("keydown", k);
+    };
+  }, [m]);
+  useEffect(() => {
+    if (!m || !ref.current) return setPos(null);
+    const r = ref.current.getBoundingClientRect();
+    setPos({ x: Math.max(8, Math.min(m.x, window.innerWidth - r.width - 8)), y: Math.max(8, Math.min(m.y, window.innerHeight - r.height - 8)) });
+  }, [m]);
+  if (!m) return null;
+  return (
+    <div className="menu" ref={ref} style={{ left: pos?.x ?? m.x, top: pos?.y ?? m.y, visibility: pos ? "visible" : "hidden" }} onMouseDown={(e) => e.stopPropagation()}>
+      {m.items.map((it, i) =>
+        it === "-" ? (
+          <hr key={i} />
+        ) : (
+          <button
+            key={i}
+            disabled={it.disabled}
+            className={it.danger ? "danger" : ""}
+            onClick={() => {
+              useStore.setState({ menu: null });
+              it.onClick();
+            }}
+          >
+            {it.label}
+            {it.hint && <span className="hint">{it.hint}</span>}
+          </button>
+        ),
+      )}
+    </div>
+  );
+}
+
+export function Toasts() {
+  const toasts = useStore((s) => s.toasts);
+  return (
+    <div className="toasts">
+      {toasts.map((t) => (
+        <div key={t.id} className={`toast ${t.kind}`}>
+          {t.text}
+          {t.detail && (
+            <details>
+              <summary>details</summary>
+              {t.detail}
+            </details>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+interface PaletteItem {
+  group: string;
+  label: string;
+  kbd?: string;
+  run: () => void;
+}
+
+function paletteItems(): PaletteItem[] {
+  const s = S();
+  const sel = getCard(s.selected);
+  const items: PaletteItem[] = [
+    { group: "File", label: "Import CSV / Excel…", kbd: "Ctrl I", run: () => importFile() },
+    { group: "File", label: "Open board…", kbd: "Ctrl O", run: () => openBoard() },
+    { group: "File", label: "Save board", kbd: "Ctrl S", run: () => saveBoard() },
+    { group: "File", label: "Save board as…", kbd: "Ctrl Shift S", run: () => saveBoard(true) },
+    { group: "File", label: "New board", run: () => newBoard() },
+    { group: "File", label: "Show board as pandas code", run: () => showScript() },
+    { group: "File", label: "Export board as pandas script…", run: () => saveScript() },
+    { group: "File", label: "Export all tables to XLSX…", run: () => exportTables(tables().map((t) => t.id)) },
+    { group: "Board", label: "New blank table", run: () => newTable() },
+    { group: "Board", label: "New calc card", run: () => newCalc() },
+    { group: "Board", label: "Fit board in view", kbd: "Shift F", run: () => window.dispatchEvent(new Event("st-fit")) },
+    { group: "Board", label: "Undo", kbd: "Ctrl Z", run: () => undo() },
+    { group: "Board", label: "Redo", kbd: "Ctrl Y", run: () => redo() },
+    { group: "Board", label: "Toggle light / dark theme", run: () => useStore.setState({ theme: s.theme === "dark" ? "light" : "dark" }) },
+    { group: "Kernel", label: "Python console", run: () => useStore.setState({ dialog: { kind: "console" } }) },
+    ...(isTauri ? [{ group: "Kernel", label: "Restart kernel (unsaved work is lost)", run: () => restartKernel() }] : []),
+  ];
+  for (const t of tables()) items.push({ group: "Go to", label: t.name, run: () => useStore.setState({ selected: t.id }) });
+  if (sel?.kind === "table") {
+    const t = sel as TableMeta;
+    const g = t.name;
+    items.unshift(
+      { group: g, label: "Pivot…", run: () => reshape("pivot", t.id) },
+      { group: g, label: "Melt to long form…", run: () => reshape("melt", t.id) },
+      { group: g, label: "Group by…", run: () => reshape("group_by", t.id) },
+      { group: g, label: "Join with…", run: () => reshape("join", t.id) },
+      { group: g, label: "Stack with…", run: () => reshape("concat", t.id) },
+      { group: g, label: "Transpose…", run: () => reshape("transpose", t.id) },
+      { group: g, label: "Remove duplicates…", run: () => reshape("dedupe", t.id) },
+      { group: g, label: "Count duplicate rows", run: () => countDuplicates(t.id) },
+      { group: g, label: "Summary statistics table", run: () => summaryStats(t.id) },
+      { group: g, label: "Add formula column…", run: () => useStore.setState({ dialog: { kind: "formula", card: t.id } }) },
+      { group: g, label: "Add conditional format…", run: () => useStore.setState({ dialog: { kind: "format", card: t.id } }) },
+      { group: g, label: "Plot", run: () => newPlot(t.id) },
+      { group: g, label: "Toggle column statistics", run: () => useStore.setState((st) => ({ showStats: { ...st.showStats, [t.id]: !st.showStats[t.id] } })) },
+      { group: g, label: "Clear sort", run: () => cmd("clear_sort", { card: t.id }) },
+      { group: g, label: "Clear all filters", run: () => cmd("clear_filter", { card: t.id }) },
+      { group: g, label: "Current view as new table", run: () => cmd("apply_view_as_table", { card: t.id }) },
+      { group: g, label: "Export table…", run: () => exportTables([t.id]) },
+      { group: g, label: "Duplicate card", run: () => cmd("duplicate_card", { card: t.id }) },
+    );
+    if (!t.derived) items.unshift({ group: g, label: "Add row", run: () => cmd("insert_rows", { card: t.id, count: 1 }) });
+    else
+      items.unshift(
+        { group: g, label: t.frozen ? "Unfreeze" : "Freeze", run: () => cmd(t.frozen ? "unfreeze" : "freeze", { card: t.id }) },
+        { group: g, label: "Detach (make editable)", run: () => cmd("detach", { card: t.id }) },
+      );
+  }
+  return items;
+}
+
+export function Palette() {
+  const open = useStore((s) => s.paletteOpen);
+  const [q, setQ] = useState("");
+  const [idx, setIdx] = useState(0);
+  const items = useMemo(() => (open ? paletteItems() : []), [open]);
+  const filtered = useMemo(() => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    return items.filter((it) => words.every((w) => (it.group + " " + it.label).toLowerCase().includes(w))).slice(0, 60);
+  }, [q, items]);
+  useEffect(() => {
+    setIdx(0);
+  }, [q, open]);
+  useEffect(() => {
+    if (!open) setQ("");
+  }, [open]);
+  if (!open) return null;
+  const close = () => useStore.setState({ paletteOpen: false });
+  const run = (it: PaletteItem) => {
+    close();
+    setTimeout(it.run, 0);
+  };
+  return (
+    <div className="scrim" style={{ background: "rgba(0,0,0,0.2)", display: "block" }} onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="palette">
+        <input
+          autoFocus
+          placeholder="Type a command or a table name…"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Escape") close();
+            if (e.key === "ArrowDown") {
+              setIdx((i) => Math.min(i + 1, filtered.length - 1));
+              e.preventDefault();
+            }
+            if (e.key === "ArrowUp") {
+              setIdx((i) => Math.max(i - 1, 0));
+              e.preventDefault();
+            }
+            if (e.key === "Enter" && filtered[idx]) run(filtered[idx]);
+          }}
+        />
+        <div className="list">
+          {filtered.map((it, i) => (
+            <div key={it.group + it.label} className={`item${i === idx ? " on" : ""}`} onMouseEnter={() => setIdx(i)} onClick={() => run(it)}>
+              <span className="grp">{it.group}</span>
+              <span>{it.label}</span>
+              {it.kbd && <span className="kbd">{it.kbd}</span>}
+            </div>
+          ))}
+          {!filtered.length && <div className="item muted">No matching command</div>}
+        </div>
+      </div>
+    </div>
+  );
+}

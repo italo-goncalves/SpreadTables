@@ -1,0 +1,349 @@
+import { Handle, NodeResizer, Position } from "@xyflow/react";
+import { memo, ReactNode, useEffect, useRef, useState } from "react";
+import embed, { Result } from "vega-embed";
+import { deleteCard, exportTables, newPlot, reshape, summaryStats } from "../actions";
+import { FormulaInput } from "../formula/FormulaInput";
+import { kernel } from "../kernel/client";
+import { card as getCard, cmd, MenuItem, useStore } from "../store";
+import type { CalcMeta, CardMeta, PlotMeta, TableMeta } from "../types";
+import { I } from "./icons";
+import { buildSpec } from "./plotspec";
+import { TableGrid } from "./TableGrid";
+
+function Title({ c }: { c: CardMeta }) {
+  const [edit, setEdit] = useState(false);
+  const [v, setV] = useState(c.name);
+  useEffect(() => setV(c.name), [c.name]);
+  if (edit)
+    return (
+      <div className="card-title nodrag">
+        <input
+          autoFocus
+          value={v}
+          onChange={(e) => setV(e.target.value)}
+          onBlur={() => setEdit(false)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") {
+              setEdit(false);
+              if (v !== c.name) cmd("rename_card", { card: c.id, name: v });
+            }
+            if (e.key === "Escape") setEdit(false);
+          }}
+        />
+      </div>
+    );
+  return (
+    <div className="card-title" title={`${c.name} — double-click to rename`} onDoubleClick={() => setEdit(true)}>
+      {c.name}
+    </div>
+  );
+}
+
+function Shell({ c, cls, sub, chips, tools, children, menu }: { c: CardMeta; cls: string; sub?: ReactNode; chips?: ReactNode; tools?: ReactNode; children: ReactNode; menu: () => MenuItem[] }) {
+  const selected = useStore((s) => s.selected === c.id);
+  const lineage = useStore((s) => {
+    if (!s.selected || s.selected === c.id) return false;
+    return s.board.edges.some((e) => (e.from === s.selected && e.to === c.id) || (e.to === s.selected && e.from === c.id));
+  });
+  const progress = useStore((s) => s.progress[c.id]);
+  return (
+    <div className={`card ${cls}${selected ? " selected" : ""}${lineage ? " lineage" : ""}`} onMouseDown={() => useStore.getState().selected !== c.id && useStore.setState({ selected: c.id })}>
+      <NodeResizer
+        isVisible={selected}
+        minWidth={240}
+        minHeight={140}
+        color="transparent"
+        onResizeEnd={(_, p) => cmd("resize_card", { card: c.id, w: p.width, h: p.height })}
+      />
+      <Handle type="target" position={Position.Left} />
+      <Handle type="source" position={Position.Right} />
+      {(c.dirty || progress) && <div className="shimmer" />}
+      {progress && <div className="progress-label">{progress}</div>}
+      <div className="card-head">
+        <Title c={c} />
+        {sub && <span className="card-sub">{sub}</span>}
+        {chips}
+        <div className="card-tools nodrag">
+          {tools}
+          <button
+            className="btn icon"
+            title="More"
+            onClick={(e) => {
+              const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              useStore.setState({ menu: { x: r.right - 200, y: r.bottom + 4, items: menu() } });
+            }}
+          >
+            <I.more />
+          </button>
+        </div>
+      </div>
+      <div className="card-body">{children}</div>
+    </div>
+  );
+}
+
+function Chip({ cls, children, title, onClick }: { cls: string; children: ReactNode; title?: string; onClick?: () => void }) {
+  return (
+    <button className={`chip ${cls} nodrag`} title={title} onClick={onClick}>
+      {children}
+    </button>
+  );
+}
+
+export function tableMenu(c: TableMeta): MenuItem[] {
+  const st = useStore.getState();
+  return [
+    { label: "Pivot…", onClick: () => reshape("pivot", c.id) },
+    { label: "Melt to long form…", onClick: () => reshape("melt", c.id) },
+    { label: "Group by…", onClick: () => reshape("group_by", c.id) },
+    { label: "Join with…", onClick: () => reshape("join", c.id) },
+    { label: "Stack with…", onClick: () => reshape("concat", c.id) },
+    { label: "Transpose…", onClick: () => reshape("transpose", c.id) },
+    { label: "Remove duplicates…", onClick: () => reshape("dedupe", c.id) },
+    { label: "Summary statistics", onClick: () => summaryStats(c.id) },
+    { label: "Current view as new table", disabled: !c.view.sort.length && !Object.keys(c.view.filters).length, onClick: () => cmd("apply_view_as_table", { card: c.id }) },
+    "-",
+    { label: "Formula column…", onClick: () => useStore.setState({ dialog: { kind: "formula", card: c.id } }) },
+    { label: "Conditional format…", onClick: () => useStore.setState({ dialog: { kind: "format", card: c.id } }) },
+    { label: "Plot", onClick: () => newPlot(c.id) },
+    { label: st.showStats[c.id] ? "Hide column statistics" : "Show column statistics", onClick: () => useStore.setState((s) => ({ showStats: { ...s.showStats, [c.id]: !s.showStats[c.id] } })) },
+    "-",
+    ...(c.derived
+      ? ([
+          { label: c.frozen ? "Unfreeze (recompute)" : "Freeze", onClick: () => cmd(c.frozen ? "unfreeze" : "freeze", { card: c.id }) },
+          { label: "Detach (make editable)", onClick: () => cmd("detach", { card: c.id }) },
+          { label: "Edit recipe…", onClick: () => reshape(String(c.origin.recipe?.op), c.origin.recipe!.inputs[0], c.id) },
+        ] as MenuItem[])
+      : ([{ label: "Add rows", onClick: () => cmd("insert_rows", { card: c.id, count: 1 }) }] as MenuItem[])),
+    { label: "Duplicate", onClick: () => cmd("duplicate_card", { card: c.id }) },
+    { label: "Export…", onClick: () => exportTables([c.id]) },
+    "-",
+    { label: "Delete", danger: true, onClick: () => deleteCard(c.id) },
+  ];
+}
+
+export const TableNode = memo(({ data }: { data: { id: string } }) => {
+  const c = useStore((s) => s.board.cards.find((x) => x.id === data.id)) as TableMeta | undefined;
+  const stats = useStore((s) => !!s.showStats[data.id]);
+  if (!c) return null;
+  const nf = Object.keys(c.view.filters).length;
+  const src = c.derived ? c.origin.recipe?.inputs.map((i) => getCard(i)?.name).filter(Boolean).join(", ") : null;
+  const rows = c.nview !== c.nrows ? `${c.nview.toLocaleString()} of ${c.nrows.toLocaleString()}` : c.nrows.toLocaleString();
+  return (
+    <Shell
+      c={c}
+      cls={`table${c.derived ? " derived" : ""}`}
+      sub={`${rows} × ${c.columns.length}`}
+      menu={() => tableMenu(c)}
+      chips={
+        <>
+          {c.derived && (
+            <Chip cls="flow" title={`Derived from ${src}. Click to select the source.`} onClick={() => useStore.setState({ selected: c.origin.recipe?.inputs[0] })}>
+              {String(c.origin.recipe?.op).replace("_", " ")} ← {src}
+            </Chip>
+          )}
+          {c.frozen && <Chip cls="muted">frozen</Chip>}
+          {nf > 0 && (
+            <Chip cls="flow" title="Clear all filters" onClick={() => cmd("clear_filter", { card: c.id })}>
+              {nf} filter{nf > 1 ? "s" : ""} ×
+            </Chip>
+          )}
+          {c.error && <Chip cls="err">error</Chip>}
+        </>
+      }
+      tools={
+        <>
+          <button className={`btn icon${stats ? " flow" : ""}`} title="Column statistics" onClick={() => useStore.setState((s) => ({ showStats: { ...s.showStats, [c.id]: !s.showStats[c.id] } }))}>
+            <I.stats />
+          </button>
+          <button className="btn icon" title="Pivot" onClick={() => reshape("pivot", c.id)}>
+            <I.pivot />
+          </button>
+          <button className="btn icon" title="Plot" onClick={() => newPlot(c.id)}>
+            <I.plot />
+          </button>
+        </>
+      }
+    >
+      {c.error ? <div className="card-error">{c.error}</div> : c.columns.length ? <TableGrid meta={c} /> : null}
+    </Shell>
+  );
+});
+
+// ---- plots ---------------------------------------------------------------------------------
+
+export const PlotNode = memo(({ data }: { data: { id: string } }) => {
+  const c = useStore((s) => s.board.cards.find((x) => x.id === data.id)) as PlotMeta | undefined;
+  const input = useStore((s) => s.board.cards.find((x) => x.id === c?.input)) as TableMeta | undefined;
+  const theme = useStore((s) => s.theme);
+  const selCol = useStore((s) => s.selectedCol);
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<Result | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const inputVersion = input?.version;
+  const usesSelected = !!(c && selCol && selCol.card === c.input && [c.spec.x, c.spec.color, c.spec.size, ...c.spec.y].includes(selCol.col));
+
+  useEffect(() => {
+    if (!c || !host.current) return;
+    let cancelled = false;
+    kernel
+      .call("plot_data", { card: c.id })
+      .then(async (d) => {
+        if (cancelled || !host.current) return;
+        setErr(null);
+        setNote(d.sampled ? `sample of ${d.sampled.shown.toLocaleString()} of ${d.sampled.of.toLocaleString()} points` : null);
+        const spec = buildSpec(d, c.spec, theme);
+        view.current?.finalize();
+        const r = await embed(host.current, spec as any, { actions: false, renderer: "canvas", tooltip: { theme: theme } });
+        view.current = r;
+        // lineage: hovering a series highlights the column it came from
+        r.view.addEventListener("mouseover", (_e, item: any) => {
+          const datum = item?.datum;
+          const name = datum?.series ?? datum?.value;
+          const s = d.series.find((x: any) => x.name === name);
+          const cols = s ? [s.col] : [c.spec.x, ...(c.spec.y || []), c.spec.color].filter(Boolean);
+          if (c.input) useStore.setState({ highlight: { card: c.input, cols } });
+        });
+        r.view.addEventListener("mouseout", () => useStore.setState({ highlight: null }));
+      })
+      .catch((e) => !cancelled && setErr(e.message));
+    return () => {
+      cancelled = true;
+    };
+  }, [c?.version, c?.id, JSON.stringify(c?.spec), inputVersion, theme, c?.w, c?.h]);
+
+  useEffect(() => () => view.current?.finalize(), []);
+  if (!c) return null;
+  const tools = (
+    <button className="btn icon" title="Plot settings" onClick={() => useStore.setState({ selected: c.id })}>
+      <I.brush />
+    </button>
+  );
+  return (
+    <Shell
+      c={c}
+      cls={`plot${usesSelected ? " lineage" : ""}`}
+      chips={input && <Chip cls="flow" onClick={() => useStore.setState({ selected: input.id })}>{c.spec.mark} ← {input.name}</Chip>}
+      tools={tools}
+      menu={() => [
+        { label: "Plot settings", onClick: () => useStore.setState({ selected: c.id }) },
+        { label: "Duplicate", onClick: () => cmd("duplicate_card", { card: c.id }) },
+        "-",
+        { label: "Delete", danger: true, onClick: () => deleteCard(c.id) },
+      ]}
+    >
+      <div
+        className="plot-body nodrag nowheel"
+        onMouseLeave={() => useStore.setState({ highlight: null })}
+      >
+        {err ? <div className="card-error">{err}</div> : <div ref={host} style={{ width: "100%", height: "100%" }} />}
+      </div>
+      {note && <div className="plot-note">{note}</div>}
+    </Shell>
+  );
+});
+
+// ---- calc ------------------------------------------------------------------------------------
+
+function fmtValue(v: unknown) {
+  if (v === null || v === undefined) return "—";
+  if (typeof v === "number") {
+    if (Number.isInteger(v)) return v.toLocaleString();
+    const a = Math.abs(v);
+    return a >= 1000 ? v.toLocaleString(undefined, { maximumFractionDigits: 2 }) : Number(v.toPrecision(6)).toString();
+  }
+  if (typeof v === "boolean") return v ? "true" : "false";
+  return String(v);
+}
+
+function CalcRow({ c, v }: { c: CalcMeta; v: CalcMeta["values"][number] }) {
+  const [edit, setEdit] = useState(false);
+  const [text, setText] = useState(v.text);
+  useEffect(() => setText(v.text), [v.text]);
+  return (
+    <div className="calc-row">
+      <div
+        className="calc-name"
+        title={`${v.name} — double-click to rename`}
+        onDoubleClick={() =>
+          useStore.setState({
+            dialog: { kind: "prompt", title: "Rename value", label: "Name", value: v.name, ok: "Rename", onOk: (n) => cmd("edit_calc_value", { card: c.id, value: v.id, name: n }) },
+          })
+        }
+      >
+        {v.name}
+      </div>
+      <div className="nodrag" onDoubleClick={() => setEdit(true)}>
+        {edit ? (
+          <FormulaInput
+            compact
+            autoFocus
+            value={text}
+            onChange={setText}
+            card={null}
+            onCancel={() => {
+              setEdit(false);
+              setText(v.text);
+            }}
+            onSubmit={async () => {
+              setEdit(false);
+              if (text !== v.text) await cmd("edit_calc_value", { card: c.id, value: v.id, text });
+            }}
+          />
+        ) : (
+          <div className="mono small muted" style={{ cursor: "text", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={v.text}>
+            {v.text}
+          </div>
+        )}
+      </div>
+      <div className={`calc-value${v.error ? " err" : ""}`} title={v.error ?? undefined}>
+        {v.error ? "error" : fmtValue(v.value)}
+      </div>
+    </div>
+  );
+}
+
+export const CalcNode = memo(({ data }: { data: { id: string } }) => {
+  const c = useStore((s) => s.board.cards.find((x) => x.id === data.id)) as CalcMeta | undefined;
+  const [name, setName] = useState("");
+  const [text, setText] = useState("");
+  if (!c) return null;
+  const add = async () => {
+    if (!name.trim() || !text.trim()) return;
+    const r = await cmd("add_calc_value", { card: c.id, name, text });
+    if (r) {
+      setName("");
+      setText("");
+    }
+  };
+  return (
+    <Shell
+      c={c}
+      cls="calc"
+      sub={`${c.values.length} value${c.values.length === 1 ? "" : "s"}`}
+      menu={() => [
+        { label: "Duplicate", onClick: () => cmd("duplicate_card", { card: c.id }) },
+        "-",
+        ...c.values.map((v) => ({ label: `Delete ${v.name}`, danger: true, onClick: () => cmd("delete_calc_value", { card: c.id, value: v.id }) })),
+        { label: "Delete card", danger: true, onClick: () => deleteCard(c.id) },
+      ]}
+    >
+      <div className="calc-list nowheel">
+        {c.values.map((v) => (
+          <CalcRow key={v.id} c={c} v={v} />
+        ))}
+        <div className="calc-add nodrag">
+          <input className="input" style={{ width: "34%" }} placeholder="name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.stopPropagation()} />
+          <div style={{ flex: 1 }}>
+            <FormulaInput compact value={text} onChange={setText} card={null} placeholder="=SUM(table[column])" onSubmit={add} />
+          </div>
+          <button className="btn icon outline" title="Add value" onClick={add}>
+            <I.plus />
+          </button>
+        </div>
+      </div>
+    </Shell>
+  );
+});

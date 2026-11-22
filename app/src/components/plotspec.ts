@@ -1,0 +1,101 @@
+// Build a Vega-Lite spec from the kernel's plot data. Field names are always the safe
+// keys the kernel uses (x, y, series, color, size, count, x0, x1); titles carry real names.
+import type { PlotSpec } from "../types";
+
+// colour-blind-safe series palette that avoids the two brand hues (SPEC 10.1)
+const SERIES = ["#4e9be6", "#c77ddb", "#e6c84e", "#5bc8c8", "#e66b8f", "#9aa6b2", "#8f7ee6", "#b8d468"];
+
+function tokens(theme: string) {
+  const cs = getComputedStyle(document.documentElement);
+  const v = (n: string) => cs.getPropertyValue(n).trim();
+  return { text: v("--st-text"), muted: v("--st-muted"), line: v("--st-line"), green: v("--st-green"), dark: theme === "dark" };
+}
+
+const typeOf = (kind?: string) => (kind === "int" || kind === "float" ? "quantitative" : kind === "date" ? "temporal" : "nominal");
+
+export function buildSpec(d: any, spec: PlotSpec, theme: string) {
+  const t = tokens(theme);
+  const f = d.fields;
+  const config = {
+    background: "transparent",
+    font: "Inter, system-ui, sans-serif",
+    view: { stroke: null },
+    axis: {
+      labelColor: t.muted,
+      titleColor: t.muted,
+      gridColor: t.line,
+      domainColor: t.line,
+      tickColor: t.line,
+      labelFontSize: 11,
+      titleFontSize: 11,
+      titleFontWeight: 600,
+    },
+    legend: { labelColor: t.text, titleColor: t.muted, labelFontSize: 11, titleFontSize: 11 },
+    range: { category: SERIES },
+    mark: { color: t.green },
+  };
+  const base = {
+    $schema: "https://vega.github.io/schema/vega-lite/v6.json",
+    width: "container",
+    height: "container",
+    autosize: { type: "fit", contains: "padding" },
+    data: { values: d.rows },
+    config,
+  } as any;
+  const colorEnc =
+    f.series && d.series?.length > 1
+      ? { field: "series", type: "nominal", title: null }
+      : f.color
+        ? { field: "color", type: typeOf(f.color.kind), title: f.color.title }
+        : undefined;
+  const tooltip = (extra: any[] = []) => [
+    { field: "x", type: typeOf(f.x.kind), title: f.x.title },
+    ...(f.y ? [{ field: "y", type: "quantitative", title: f.y.title, format: ",.4~g" }] : []),
+    ...(colorEnc ? [{ field: colorEnc.field, title: colorEnc.title ?? "series" }] : []),
+    ...extra,
+  ];
+
+  if (d.binned) {
+    return {
+      ...base,
+      mark: { type: "bar", cornerRadiusTopLeft: 2, cornerRadiusTopRight: 2, opacity: 0.85 },
+      encoding: {
+        x: { field: "x0", type: "quantitative", bin: { binned: true }, title: f.x.title },
+        x2: { field: "x1" },
+        y: { field: "count", type: "quantitative", stack: f.series ? null : "zero", title: "count" },
+        ...(f.series ? { color: { field: "series", type: "nominal", title: f.series.title } } : {}),
+        tooltip: [{ field: "x0", title: "from", format: ",.4~g" }, { field: "x1", title: "to", format: ",.4~g" }, { field: "count" }, ...(f.series ? [{ field: "series", title: f.series.title }] : [])],
+      },
+      ...(f.series ? { mark: { type: "bar", opacity: 0.55 } } : {}),
+    };
+  }
+  if (d.mark === "heatmap") {
+    return {
+      ...base,
+      mark: "rect",
+      encoding: {
+        x: { field: "x", type: "ordinal", title: f.x.title, sort: "ascending", axis: { labelOverlap: true } },
+        y: { field: "y", type: "ordinal", title: f.y?.title, sort: "descending", axis: { labelOverlap: true } },
+        color: { field: "count", type: "quantitative", scale: { scheme: t.dark ? "greens" : "greens" }, title: "count" },
+        tooltip: [{ field: "x", title: f.x.title }, { field: "y", title: f.y?.title }, { field: "count" }],
+      },
+    };
+  }
+  const mark = d.mark === "point" ? { type: "point", filled: true, opacity: 0.65, size: 28 } : d.mark === "box" ? { type: "boxplot", extent: 1.5 } : { type: d.mark, ...(d.mark === "line" ? { point: false, strokeWidth: 2 } : {}), ...(d.mark === "bar" ? { cornerRadiusTopLeft: 2, cornerRadiusTopRight: 2 } : {}), ...(d.mark === "area" ? { opacity: 0.6 } : {}) };
+  const xType = d.mark === "bar" || d.mark === "box" ? (f.x.kind === "date" ? "temporal" : "nominal") : typeOf(f.x.kind);
+  const enc: any = {
+    x: { field: "x", type: xType, title: f.x.title, axis: { labelOverlap: true } },
+    y: f.y ? { field: "y", type: "quantitative", title: f.y.title } : undefined,
+    tooltip: d.mark === "box" ? undefined : tooltip(f.size ? [{ field: "size", title: f.size.title }] : []),
+  };
+  if (d.mark === "bar" && d.series?.length > 1) enc.xOffset = { field: "series" };
+  if (colorEnc) enc.color = colorEnc;
+  if (f.size && d.mark === "point") enc.size = { field: "size", type: "quantitative", title: f.size.title };
+  if (d.mark === "box" && !f.y) {
+    enc.y = enc.x;
+    enc.y.type = "quantitative";
+    delete enc.x;
+  }
+  void spec;
+  return { ...base, mark, encoding: enc };
+}

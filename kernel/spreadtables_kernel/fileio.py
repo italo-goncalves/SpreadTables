@@ -24,18 +24,15 @@ def _detect(path: str) -> tuple[str, str]:
     """(encoding, delimiter) for a text table."""
     with open(path, "rb") as f:
         raw = f.read(65536)
-    for enc in ("utf-8-sig", "utf-8"):
-        try:
-            sample = raw.decode(enc)
-            encoding = "utf-8" if enc == "utf-8" else "utf-8-sig"
-            break
-        except UnicodeDecodeError:
-            continue
-    else:
+    encoding = "utf-8-sig" if raw.startswith(b"\xef\xbb\xbf") else "utf-8"
+    try:
+        # a cut in the middle of a multi-byte character at the end of the sample is fine
+        sample = raw.decode(encoding, errors="strict" if len(raw) < 65536 else "ignore")
+        if len(raw) == 65536:
+            raw[:-4].decode(encoding)
+    except UnicodeDecodeError:
         encoding = "latin-1"
         sample = raw.decode(encoding)
-    if raw.startswith(b"\xef\xbb\xbf"):
-        encoding = "utf-8-sig"
     ext = Path(path).suffix.lower()
     if ext in (".tsv", ".tab"):
         return encoding, "\t"

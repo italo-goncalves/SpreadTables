@@ -27,9 +27,12 @@ def _fmt_float(v: float) -> str:
     a = abs(v)
     if a >= 1e15 or a < 1e-6:
         return f"{v:.6g}"
-    s = f"{v:.10g}"
-    if "e" in s:
-        s = f"{v:.6g}"
+    if v.is_integer():
+        return str(int(v))
+    d = min(10, max(0, 5 - math.floor(math.log10(a))))
+    s = f"{v:.{d}f}"
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
     return s
 
 
