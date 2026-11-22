@@ -3,6 +3,7 @@ name = "spreadtables"
 version = "0.1.0"
 description = "A board of editable pandas tables and plots"
 edition = "2021"
+license = "MIT"
 
 [lib]
 name = "spreadtables_lib"

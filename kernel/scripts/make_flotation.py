@@ -80,7 +80,7 @@ def build(xlsx: str) -> Board:
     dados = cmd("new_table", name="dados", rows=len(t),
                 columns=[{"name": "t (min)", "kind": "float"}, {"name": "R", "kind": "float"}],
                 data={"t (min)": t, "R": r})["card"]
-    b.cards[dados].origin["file"] = os.path.abspath(xlsx)
+    b.cards[dados].origin["file"] = os.path.basename(xlsx)   # no local paths in shared boards
     b.cards[dados].origin["blank"] = False
 
     variables = []

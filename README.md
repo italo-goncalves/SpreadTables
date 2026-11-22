@@ -107,3 +107,7 @@ cd app && npm test
   opens it in a tab of the window already open.
 - **Save** the board as a `.stb` file (`Ctrl S`), or export tables to CSV/XLSX
   and the whole board to a `.py` script.
+
+## License
+
+MIT; see [LICENSE](LICENSE).

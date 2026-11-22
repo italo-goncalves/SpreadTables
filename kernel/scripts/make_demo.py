@@ -17,7 +17,9 @@ def imp(b: Board, name: str, x: float, y: float) -> str:
     path = os.path.join(ROOT, "samples", name)
     df, changes, code = fileio.read(path)
     b.begin("import_file")
-    c = b.add_table(df, os.path.splitext(name)[0], origin={"type": "source", "file": path, "read_code": code},
+    # file name only, so the shared board holds no local paths (scripts read it next to themselves)
+    code = [line.replace(repr(path), f"os.path.join(HERE, {name!r})") for line in code]
+    c = b.add_table(df, os.path.splitext(name)[0], origin={"type": "source", "file": name, "read_code": code},
                     changes=changes, x=x, y=y)
     b.commit()
     b.recompute()

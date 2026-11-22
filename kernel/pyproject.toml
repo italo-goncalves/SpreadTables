@@ -3,6 +3,7 @@ name = "spreadtables-kernel"
 version = "0.1.0"
 description = "pandas kernel for the SpreadTables board"
 requires-python = ">=3.12"
+license = "MIT"
 dependencies = [
     "pandas>=3.0",
     "pyarrow>=20",
