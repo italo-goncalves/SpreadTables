@@ -236,11 +236,14 @@ browser blocks clipboard writes); copy and paste use Glide's own handlers.
 
 ## Windows (2026-11-23)
 
-- **Release:** `.github/workflows/windows.yml` builds an NSIS installer on
-  `windows-latest` and attaches it to a GitHub release when a `v*` tag is pushed (run by
-  hand, it keeps the installer as a build artifact instead). `tauri.windows.conf.json`
-  adds the `.ico`, a per-user install, the WebView2 bootstrapper, and `bin/uv.exe`,
-  which the workflow downloads (latest uv release) before building.
+- **Release:** `.github/workflows/release.yml` builds an NSIS installer on
+  `windows-latest` and a `.deb` and AppImage on `ubuntu-22.04` (oldest supported glibc
+  for the AppImage), and attaches them to a GitHub release when a `v*` tag is pushed
+  (run by hand, it keeps them as build artifacts instead). `tauri.windows.conf.json`
+  adds the `.ico`, a per-user install and the WebView2 bootstrapper. The workflow
+  downloads the latest uv and ships it next to the app's executable (`externalBin`, set
+  in `app/src-tauri/release/*.conf.json` so development builds don't need it); the .deb
+  no longer depends on the system Python.
 - **First start:** the shell finds the bundled uv, which creates the environment in
   `%APPDATA%\org.spreadtables.SpreadTables\env`, downloading a Python 3.12 build when the
   system has none, and installs the kernel's packages from the bundled pyproject.

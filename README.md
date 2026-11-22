@@ -16,16 +16,22 @@ readable pandas script.
   `cinética de flotação.stb`, a flotation kinetics spreadsheet converted to a board
   (board functions for five models, parameter tables and a solver setup).
 
-## Install on Windows
+## Install
 
-Download `SpreadTables_…_x64-setup.exe` from the repository's **Releases** page on GitHub
-and run it. It installs for your user only, so no administrator rights are needed. The
-installer is not code-signed, so Windows SmartScreen may warn: choose **More info**, then
-**Run anyway**. On first start the app downloads Python and its packages (pandas,
+From the repository's [Releases](https://github.com/italo-goncalves/SpreadTables/releases)
+page:
+
+- **Windows:** download `SpreadTables_…_x64-setup.exe` and run it. It installs for your
+  user only, so no administrator rights are needed. The installer is not code-signed, so
+  Windows SmartScreen may warn: choose **More info**, then **Run anyway**.
+- **Linux:** the `.deb` for Debian and Ubuntu (`sudo apt install ./SpreadTables_…_amd64.deb`),
+  or the `.AppImage` for other distributions (make it executable, then run it).
+
+On first start the app downloads Python and its packages (pandas,
 pyarrow, SciPy, IPython) into its data folder, which takes a minute or two; later starts
 are quick. `.stb` boards then open with SpreadTables when double-clicked.
 
-New releases are built by `.github/workflows/windows.yml` whenever a version tag is
+New releases are built by `.github/workflows/release.yml` whenever a version tag is
 pushed:
 
 ```bash

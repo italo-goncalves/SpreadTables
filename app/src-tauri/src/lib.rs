@@ -68,9 +68,13 @@ fn venv_python(env: &Path) -> PathBuf {
 
 const UV: &str = if cfg!(windows) { "uv.exe" } else { "uv" };
 
-/// uv: the copy bundled with the installer (Windows), then the usual install places and PATH.
+/// uv: the copy shipped with released builds, then the usual install places and PATH.
 fn find_uv(app: &AppHandle) -> Option<PathBuf> {
     let mut candidates = vec![];
+    // released builds ship uv next to the app's own executable (externalBin)
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+        candidates.push(dir.join(UV));
+    }
     if let Ok(res) = app.path().resource_dir() {
         candidates.push(res.join("bin").join(UV));
     }
