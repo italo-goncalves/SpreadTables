@@ -133,6 +133,12 @@ def export(frames: list[tuple[str, pd.DataFrame]], path: str, fmt: str | None = 
     frames[0][1].to_csv(path, index=False, sep="\t" if fmt == "tsv" else ",")
 
 
+def norm(path: str) -> str:
+    """Paths sent to the interface use forward slashes on every system (C:/Users/…);
+    Python accepts them on Windows too."""
+    return path.replace("\\", "/") if os.name == "nt" else path
+
+
 def list_dir(path: str | None, show_hidden: bool = False) -> dict:
     path = os.path.abspath(os.path.expanduser(path or "~"))
     if os.path.isfile(path):
@@ -157,7 +163,7 @@ def list_dir(path: str | None, show_hidden: bool = False) -> dict:
                         "mtime": st.st_mtime})
     entries.sort(key=lambda e: (not e["dir"], e["name"].lower()))
     parent = os.path.dirname(path)
-    return {"path": path, "parent": parent if parent != path else None, "entries": entries}
+    return {"path": norm(path), "parent": norm(parent) if parent != path else None, "entries": entries}
 
 
 def places() -> list[dict]:
@@ -171,13 +177,20 @@ def places() -> list[dict]:
     samples = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "samples")
     if os.path.isdir(samples):
         out.append({"name": "Samples", "path": samples})
-    out.append({"name": "Computer", "path": os.path.abspath(os.sep)})
-    return out
+    if os.name == "nt":
+        import string
+        for letter in string.ascii_uppercase:
+            drive = f"{letter}:/"
+            if os.path.exists(drive):
+                out.append({"name": f"{letter}:", "path": drive})
+    else:
+        out.append({"name": "Computer", "path": os.path.abspath(os.sep)})
+    return [{**p, "path": norm(p["path"])} for p in out]
 
 
 def path_info(path: str) -> dict:
     p = os.path.abspath(os.path.expanduser(path))
-    return {"path": p, "exists": os.path.exists(p), "dir": os.path.isdir(p)}
+    return {"path": norm(p), "exists": os.path.exists(p), "dir": os.path.isdir(p)}
 
 
 _ = io

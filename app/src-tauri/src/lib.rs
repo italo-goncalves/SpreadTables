@@ -66,15 +66,37 @@ fn venv_python(env: &Path) -> PathBuf {
     }
 }
 
-fn find_uv() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let mut candidates = vec![home.join(".local/bin/uv"), home.join(".cargo/bin/uv")];
+const UV: &str = if cfg!(windows) { "uv.exe" } else { "uv" };
+
+/// uv: the copy bundled with the installer (Windows), then the usual install places and PATH.
+fn find_uv(app: &AppHandle) -> Option<PathBuf> {
+    let mut candidates = vec![];
+    if let Ok(res) = app.path().resource_dir() {
+        candidates.push(res.join("bin").join(UV));
+    }
+    if let Ok(home) = app.path().home_dir() {
+        candidates.push(home.join(".local").join("bin").join(UV));
+        candidates.push(home.join(".cargo").join("bin").join(UV));
+    }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
-            candidates.push(dir.join("uv"));
+            candidates.push(dir.join(UV));
         }
     }
     candidates.into_iter().find(|p| p.is_file())
+}
+
+/// A command that opens no console window on Windows (the kernel and uv are console programs).
+fn quiet(program: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    c
 }
 
 /// Resolve (and on first run create) the kernel environment.
@@ -104,13 +126,14 @@ fn resolve_env(app: &AppHandle) -> Result<KernelEnv, String> {
         return Ok(KernelEnv { python: py, kernel_dir });
     }
     // first run: create the environment with uv
-    let uv = find_uv().ok_or(
+    let uv = find_uv(app).ok_or(
         "The kernel environment does not exist and uv was not found. Install uv \
          (https://docs.astral.sh/uv/) or set SPREADTABLES_PYTHON to a Python with pandas.",
     )?;
     let _ = app.emit("kernel-setup", "Creating the Python environment (first run only)…");
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
-    let st = Command::new(&uv)
+    // uv downloads a Python 3.12 build when the system has none (Windows usually)
+    let st = quiet(&uv)
         .args(["venv", "--python", "3.12", "--seed"])
         .arg(&env_dir)
         .status()
@@ -119,7 +142,7 @@ fn resolve_env(app: &AppHandle) -> Result<KernelEnv, String> {
         return Err("uv could not create the environment.".into());
     }
     let _ = app.emit("kernel-setup", "Installing pandas, pyarrow and IPython…");
-    let st = Command::new(&uv)
+    let st = quiet(&uv)
         .args(["pip", "install", "--python"])
         .arg(&py)
         .arg("-r")
@@ -134,11 +157,13 @@ fn resolve_env(app: &AppHandle) -> Result<KernelEnv, String> {
 
 fn spawn_kernel(app: &AppHandle, shared: &Shared) -> Result<(), String> {
     let env = resolve_env(app)?;
-    let mut child = Command::new(&env.python)
+    let home = app.path().home_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut child = quiet(&env.python)
         .args(["-m", "spreadtables_kernel"])
         .env("PYTHONPATH", &env.kernel_dir)
         .env("PYTHONUNBUFFERED", "1")
-        .current_dir(std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")))
+        .env("PYTHONIOENCODING", "utf-8")
+        .current_dir(home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())

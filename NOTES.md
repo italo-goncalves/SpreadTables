@@ -234,6 +234,25 @@ browser blocks clipboard writes); copy and paste use Glide's own handlers.
 - **Disabled primary buttons** looked enabled (only the text colour changed); they are
   now dimmed.
 
+## Windows (2026-11-23)
+
+- **Release:** `.github/workflows/windows.yml` builds an NSIS installer on
+  `windows-latest` and attaches it to a GitHub release when a `v*` tag is pushed (run by
+  hand, it keeps the installer as a build artifact instead). `tauri.windows.conf.json`
+  adds the `.ico`, a per-user install, the WebView2 bootstrapper, and `bin/uv.exe`,
+  which the workflow downloads (latest uv release) before building.
+- **First start:** the shell finds the bundled uv, which creates the environment in
+  `%APPDATA%\org.spreadtables.SpreadTables\env`, downloading a Python 3.12 build when the
+  system has none, and installs the kernel's packages from the bundled pyproject.
+- **Processes** are started with `CREATE_NO_WINDOW`, so no console windows appear. The
+  kernel puts its stdin and stdout in binary mode on Windows (no `\r\n` translation)
+  and writes each frame in full.
+- **Paths:** the kernel sends paths with forward slashes on every system
+  (`C:/Users/…`); the file dialog lists drives as places and builds breadcrumbs from
+  the drive (`app/src/paths.ts`).
+- **Not verified:** nothing here has run on Windows yet; the first workflow run is the
+  first Windows build. The installer is unsigned (SmartScreen warns).
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.

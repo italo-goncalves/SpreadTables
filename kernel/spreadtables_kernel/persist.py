@@ -57,8 +57,12 @@ def save(board: Board, path: str) -> None:
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
-    board.path = path
+    board.path = _norm(path)
     board.modified = False
+
+
+def _norm(path: str) -> str:
+    return os.path.abspath(path).replace("\\", "/") if os.name == "nt" else path
 
 
 def load(path: str, board: Board) -> None:
@@ -97,5 +101,5 @@ def load(path: str, board: Board) -> None:
             board.cards[c.id] = c
         for cid in board.cards:
             board.dirty.add(cid)
-    board.path = path
+    board.path = _norm(path)
     board.modified = False

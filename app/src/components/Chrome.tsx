@@ -25,6 +25,7 @@ import { isTauri } from "../kernel/client";
 import { card as getCard, cmd, redo, S, setTheme, tables, toggleStats, undo, useStore } from "../store";
 import type { TableMeta } from "../types";
 import { I } from "./icons";
+import { basename } from "../paths";
 
 /** One tab per open board. Middle-click or × closes; the + starts an empty board. */
 export function TabBar() {
@@ -70,7 +71,7 @@ export function TabBar() {
 export function TopBar() {
   const b = useStore((s) => s.board);
   const theme = useStore((s) => s.theme);
-  const name = b.path ? b.path.split("/").pop() : "Untitled board";
+  const name = b.path ? basename(b.path) : "Untitled board";
   return (
     <header className="topbar">
       <div className="wordmark">

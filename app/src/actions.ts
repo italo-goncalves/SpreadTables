@@ -1,5 +1,6 @@
 import { kernel } from "./kernel/client";
 import { call, card, cmd, S, toast, useStore } from "./store";
+import { basename } from "./paths";
 
 export async function pickPath(
   mode: "open" | "save",
@@ -62,7 +63,7 @@ export async function openPath(p: string) {
     const r = await call<{ already_open?: boolean }>("open_board", { path: p });
     if (r) {
       addRecent(p);
-      if (!r.already_open) toast("ok", `Opened ${p.split("/").pop()}`);
+      if (!r.already_open) toast("ok", `Opened ${basename(p)}`);
     }
   } else await importFile(p);
 }
@@ -76,7 +77,7 @@ export async function saveBoard(saveAs = false) {
   const r = await call<{ path: string }>("save_board", { path });
   if (r) {
     addRecent(r.path);
-    toast("ok", `Saved ${r.path.split("/").pop()}`);
+    toast("ok", `Saved ${basename(r.path)}`);
   }
 }
 
@@ -139,7 +140,7 @@ export async function saveScript() {
   const p = await pickPath("save", { title: "Export pandas script", ext: ["py"], defaultName: "board.py", purpose: "script" });
   if (!p) return;
   const r = await call<{ path: string }>("export_script", { path: p });
-  if (r) toast("ok", `Wrote ${p.split("/").pop()}`);
+  if (r) toast("ok", `Wrote ${basename(p)}`);
 }
 
 export async function exportTables(cards: string[]) {
@@ -153,7 +154,7 @@ export async function exportTables(cards: string[]) {
   });
   if (!p) return;
   const r = multi ? await call("export_tables", { cards, path: p }) : await call("export_table", { card: cards[0], path: p });
-  if (r) toast("ok", `Exported to ${p.split("/").pop()}`);
+  if (r) toast("ok", `Exported to ${basename(p)}`);
 }
 
 export function newTable() {

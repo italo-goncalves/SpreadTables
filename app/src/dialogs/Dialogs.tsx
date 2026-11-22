@@ -7,6 +7,7 @@ import type { FilterSpec, TableMeta } from "../types";
 import { I } from "../components/icons";
 import { saveScript } from "../actions";
 import { FileBrowser } from "./FileBrowser";
+import { basename } from "../paths";
 import { FunctionsDialog, NewTableDialog, SolverDialog } from "./Tools";
 
 export function Dialog({ title, children, foot, wide, onClose }: { title: ReactNode; children: ReactNode; foot?: ReactNode; wide?: boolean; onClose?: () => void }) {
@@ -110,7 +111,7 @@ export function ImportDialog({ path }: { path: string }) {
   return (
     <Dialog
       wide
-      title={`Import ${path.split("/").pop()}`}
+      title={`Import ${basename(path)}`}
       foot={
         <>
           <span className="muted small" style={{ marginRight: "auto" }}>

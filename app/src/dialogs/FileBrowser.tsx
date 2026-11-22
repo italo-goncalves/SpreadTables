@@ -6,6 +6,7 @@ import { recentFiles } from "../actions";
 import { kernel } from "../kernel/client";
 import { useStore } from "../store";
 import { I } from "../components/icons";
+import { basename, crumbs as pathCrumbs, dirname, isAbsolute, join } from "../paths";
 
 type Entry = { name: string; dir: boolean; size: number | null; mtime: number };
 type Listing = { path: string; parent: string | null; entries: Entry[] };
@@ -40,9 +41,6 @@ function fmtTime(t: number) {
     : d.toLocaleDateString(undefined, { year: d.getFullYear() === now.getFullYear() ? undefined : "numeric", month: "short", day: "numeric" });
 }
 
-function join(dir: string, name: string) {
-  return dir.endsWith("/") ? dir + name : `${dir}/${name}`;
-}
 
 export function FileBrowser({ d }: { d: FilesDialogState }) {
   const saving = d.mode === "save" || d.mode === "export" || d.mode === "script";
@@ -137,7 +135,7 @@ export function FileBrowser({ d }: { d: FilesDialogState }) {
   const submitTyped = async () => {
     const t = typed.trim();
     if (!t) return;
-    const target = t.startsWith("/") || t.startsWith("~") ? t : join(list?.path ?? "~", t);
+    const target = isAbsolute(t) ? t : join(list?.path ?? "~", t);
     try {
       const info = await kernel.call("path_info", { path: target });
       if (info.dir) {
@@ -146,9 +144,8 @@ export function FileBrowser({ d }: { d: FilesDialogState }) {
       } else if (info.exists && !saving) finish(info.path);
       else if (saving) {
         setEditing(false);
-        const slash = info.path.lastIndexOf("/");
-        await go(info.path.slice(0, slash) || "/");
-        setName(info.path.slice(slash + 1));
+        await go(dirname(info.path));
+        setName(basename(info.path));
       } else setError(`Nothing at ${info.path}`);
     } catch (e) {
       setError((e as Error).message);
@@ -159,7 +156,7 @@ export function FileBrowser({ d }: { d: FilesDialogState }) {
     if (!list || !name.trim()) return;
     let n = name.trim();
     if (exts.length && !exts.some((x) => n.toLowerCase().endsWith("." + x))) n += "." + exts[0];
-    const full = n.startsWith("/") ? n : join(list.path, n);
+    const full = isAbsolute(n) ? n : join(list.path, n);
     const info = await kernel.call("path_info", { path: full });
     if (info.dir) return go(info.path);
     if (info.exists && confirmOverwrite !== full) {
@@ -212,8 +209,7 @@ export function FileBrowser({ d }: { d: FilesDialogState }) {
 
   const crumbs = useMemo(() => {
     if (!list) return [];
-    const parts = list.path.split("/").filter(Boolean);
-    return [{ label: "/", path: "/" }, ...parts.map((p, i) => ({ label: p, path: "/" + parts.slice(0, i + 1).join("/") }))];
+    return pathCrumbs(list.path);
   }, [list]);
 
   const selEntry = entries.find((x) => list && join(list.path, x.name) === sel);
@@ -298,8 +294,8 @@ export function FileBrowser({ d }: { d: FilesDialogState }) {
               <>
                 <div className="fb-side-h">Recent</div>
                 {recent.slice(0, 8).map((p) => (
-                  <button key={p} title={p} onClick={() => (saving ? (go(p.slice(0, p.lastIndexOf("/")) || "/"), setName(p.slice(p.lastIndexOf("/") + 1))) : finish(p))}>
-                    {p.split("/").pop()}
+                  <button key={p} title={p} onClick={() => (saving ? (go(dirname(p)), setName(basename(p))) : finish(p))}>
+                    {basename(p)}
                   </button>
                 ))}
               </>

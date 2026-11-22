@@ -289,7 +289,7 @@ class Kernel:
         b = self.board
         b.begin("import_file")
         try:
-            c = b.add_table(df, stem, origin={"type": "source", "file": os.path.abspath(os.path.expanduser(path)),
+            c = b.add_table(df, stem, origin={"type": "source", "file": fileio.norm(os.path.abspath(os.path.expanduser(path))),
                                               "options": options or {}, "read_code": code},
                             changes=changes, x=x, y=y)
         except Exception:
@@ -305,7 +305,7 @@ class Kernel:
         if not path.endswith((".stb", ".spreadtables")):
             path += ".stb"
         persist.save(self.board, path)
-        return {"path": path}, [], True
+        return {"path": self.board.path}, [], True
 
     def m_open_board(self, path: str, new_tab: bool = True):
         """Open a board in its own tab: the tab that already shows it, the current tab when
@@ -316,7 +316,7 @@ class Kernel:
                 self.active = bid
                 self.board.recompute()
                 self._sync_namespace(self.board.namespace())
-                return {"path": path, "board": bid, "already_open": True}, [], True
+                return {"path": fileio.norm(path), "board": bid, "already_open": True}, [], True
         reuse = not new_tab or self._is_blank(self.board)
         bid = self.active if reuse else self._make_board()
         try:
@@ -328,7 +328,7 @@ class Kernel:
         self.active = bid
         self.board.recompute()
         print(f"spreadtables kernel: opened {path}", file=sys.stderr, flush=True)
-        return {"path": path, "board": bid}, [], True
+        return {"path": fileio.norm(path), "board": bid}, [], True
 
     def m_new_board(self):
         self.active = self._make_board()
@@ -400,14 +400,23 @@ class Kernel:
 # =============================================================================
 
 def serve_stdio() -> None:
-    out = os.fdopen(os.dup(1), "wb", buffering=0)
+    out_fd = os.dup(1)
+    if os.name == "nt":
+        # binary frames: no \n -> \r\n translation on Windows pipes
+        import msvcrt
+        msvcrt.setmode(out_fd, os.O_BINARY)
+        msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
+    out = os.fdopen(out_fd, "wb", buffering=0)
     os.dup2(2, 1)               # stray prints go to stderr, never into the protocol
     sys.stdout = sys.stderr
     lock = threading.Lock()
 
     def send(frame: bytes) -> None:
+        data = memoryview(struct.pack("<I", len(frame)) + frame)
         with lock:
-            out.write(struct.pack("<I", len(frame)) + frame)
+            while data:                     # a pipe may take a frame in pieces
+                n = out.write(data)
+                data = data[n:]
 
     k = Kernel(send)
     inp = sys.stdin.buffer

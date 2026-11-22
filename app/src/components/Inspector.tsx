@@ -6,6 +6,7 @@ import { usePrefs } from "../prefs";
 import { card as getCard, cmd, useStore } from "../store";
 import type { CalcMeta, PlotMeta, TableMeta } from "../types";
 import { I } from "./icons";
+import { basename } from "../paths";
 
 function fmt(v: unknown) {
   if (v === null || v === undefined) return "—";
@@ -215,7 +216,7 @@ function TableInspector({ t }: { t: TableMeta }) {
               {t.frozen && " · frozen"}
             </>
           ) : t.origin.file ? (
-            <span title={t.origin.file}>source · {t.origin.file.split("/").pop()}</span>
+            <span title={t.origin.file}>source · {basename(t.origin.file)}</span>
           ) : (
             "source table"
           )}

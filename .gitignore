@@ -9,3 +9,6 @@ app/src-tauri/gen/
 *.spreadtables.tmp
 .DS_Store
 *.egg-info/
+
+# uv.exe downloaded by the Windows release workflow
+app/src-tauri/bin/
