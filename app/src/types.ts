@@ -67,6 +67,16 @@ export interface TableMeta extends CardBase {
   edits: number;
   import_changes: string[];
   uses: Record<string, string[]>;
+  calc?: CalcTableInfo; // a calc table
+}
+
+/** A calc table's own cells (SPEC 8.3). Rows are row labels, like the grid's row.label. */
+export interface CalcTableInfo {
+  rownames: string; // the column holding the row names
+  cells: { row: number; col: string; text: string | null; value: unknown; error: string | null; rowname: unknown }[];
+  errors: { row: number; col: string; error: string; rowname: unknown }[]; // cells filled by a column formula
+  suggest: { col: string; text: string; count: number }[];
+  max_cells: number;
 }
 
 export interface Recipe {

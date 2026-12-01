@@ -177,6 +177,10 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
   const gridTheme = useMemo(() => readTheme(font), [theme, font, zoomLevel]);
   const cols = meta.columns;
   const editable = !meta.derived;
+  // a calc table: cells with their own formula or value, and cell errors, by "row|col"
+  const calc = meta.calc;
+  const calcCells = useMemo(() => new Map((calc?.cells ?? []).map((c) => [`${c.row}|${c.col}`, c])), [calc]);
+  const calcErrors = useMemo(() => new Map((calc?.errors ?? []).map((c) => [`${c.row}|${c.col}`, c.error])), [calc]);
   const [summary, setSummary] = useState<Record<string, any> | null>(null);
   const [hoverCol, setHoverCol] = useState<string | null>(null);
   const pointerOnSort = useRef(false);
@@ -276,7 +280,11 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
         id: c.id,
         title: c.name,
         width: c.width ?? autoWidths.get(meta.id)?.[c.id] ?? Math.min(220, Math.max(70, 44 + c.name.length * metrics.charW * 1.05)),
-        icon: c.formula ? GridColumnIcon.HeaderMath : KIND_ICON[c.kind] ?? GridColumnIcon.HeaderString,
+        icon: c.formula
+          ? GridColumnIcon.HeaderMath
+          : calc?.rownames === c.id
+            ? GridColumnIcon.HeaderRowID
+            : KIND_ICON[c.kind] ?? GridColumnIcon.HeaderString,
         hasMenu: true,
         themeOverride: Object.keys(override).length ? override : undefined,
       };
@@ -290,20 +298,27 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
       const cm = cols[c];
       if (!row || !cm) return { kind: GridCellKind.Loading, allowOverlay: false };
       const v = row.cells[cm.id];
-      const canEdit = editable && !cm.formula;
+      // in a calc table every cell can be typed into: "=…" gives it its own formula
+      const canEdit = editable && (!cm.formula || !!calc);
       const numeric = cm.kind === "int" || cm.kind === "float";
       const bg = row.bg?.[cm.id];
+      const own = calcCells.get(`${row.label}|${cm.id}`);
+      const err = own?.error ?? calcErrors.get(`${row.label}|${cm.id}`);
       return {
         kind: GridCellKind.Text,
-        data: v ?? "",
-        displayData: v ?? "",
+        data: own?.text ?? v ?? "",
+        displayData: err ? "⚠ error" : v ?? "",
         allowOverlay: true,
         readonly: !canEdit,
         contentAlign: numeric ? "right" : undefined,
-        themeOverride: bg ? { bgCell: withAlpha(bg, theme === "dark" ? 0.38 : 0.45) } : cm.formula_error ? { textDark: "#ff6b6b" } : undefined,
+        themeOverride: bg
+          ? { bgCell: withAlpha(bg, theme === "dark" ? 0.38 : 0.45) }
+          : cm.formula_error || err
+            ? { textDark: "#ff6b6b" }
+            : undefined,
       };
     },
-    [meta.id, cols, tick, editable, theme],
+    [meta.id, cols, tick, editable, theme, calcCells, calcErrors],
   );
 
   const drawCell = useCallback(
@@ -325,6 +340,20 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
         }
         ctx.restore();
       }
+      const own = r && cm ? calcCells.get(`${r.label}|${cm.id}`) : undefined;
+      if (own) {
+        // a cell with its own formula (green) or a value over the column's formula (orange)
+        const o = getComputedStyle(document.documentElement).getPropertyValue(own.text ? "--st-green" : "--st-orange").trim();
+        ctx.save();
+        ctx.fillStyle = o;
+        ctx.beginPath();
+        ctx.moveTo(rect.x + 1, rect.y + 1);
+        ctx.lineTo(rect.x + 8, rect.y + 1);
+        ctx.lineTo(rect.x + 1, rect.y + 8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
       if (bar) {
         ctx.save();
         ctx.fillStyle = withAlpha(bar[1], 0.35);
@@ -334,7 +363,7 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
       }
       drawContent();
     },
-    [meta.id, cols, tick, match, findCols, find?.current],
+    [meta.id, cols, tick, match, findCols, find?.current, calcCells],
   );
 
   const drawHeader = useCallback(
@@ -429,10 +458,11 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
       const row = rowAt(meta.id, r);
       const cm = cols[c];
       if (!row || !cm) return;
-      if ((row.cells[cm.id] ?? "") === v.data) return;
+      const own = calcCells.get(`${row.label}|${cm.id}`);
+      if ((own?.text ?? row.cells[cm.id] ?? "") === v.data) return;
       cmd("edit_cell", { card: meta.id, row: row.label, col: cm.id, text: v.data });
     },
-    [meta.id, cols],
+    [meta.id, cols, calcCells],
   );
 
   const labelsFor = (r0: number, n: number) => {
@@ -479,11 +509,12 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
       const rg = sel.current?.range;
       if (!rg) return false;
       const rows = labelsFor(rg.y, rg.height);
-      const colIds = cols.slice(rg.x, rg.x + rg.width).filter((c) => !c.formula).map((c) => c.id);
+      // in a calc table, clearing a formula column's cell removes what overrides its formula
+      const colIds = cols.slice(rg.x, rg.x + rg.width).filter((c) => !c.formula || !!calc).map((c) => c.id);
       if (rows.length && colIds.length) cmd("clear_cells", { card: meta.id, rows, cols: colIds });
       return false;
     },
-    [meta.id, cols, editable],
+    [meta.id, cols, editable, calc],
   );
 
   // the selected cell, where Find starts from

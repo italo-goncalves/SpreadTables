@@ -10,14 +10,14 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
 
 from . import names as N
-from .helpers import single_value
+from . import helpers as H
 
 
 class FormulaError(Exception):
@@ -150,7 +150,7 @@ def lex(src: str, *, keep_space: bool = False) -> list[Token]:
                 i += len(op)
                 break
         else:
-            if ch in "(),":
+            if ch in "(),@":
                 toks.append(Token("punct", ch, i, i + 1, ch))
             else:
                 toks.append(Token("error", ch, i, i + 1, None, f"Unexpected character “{ch}”."))
@@ -256,13 +256,13 @@ class _Parser:
                 return a
             return {"t": "un", "op": "-", "a": a, "s": [t.start, a["s"][1]]}
         if t.kind == "column":
-            return {"t": "col", "name": N.normalize(t.value), "s": s}
+            return self.at({"t": "col", "name": N.normalize(t.value), "s": s})
         if t.kind == "board":
             nxt = self.peek()
             if nxt is not None and nxt.kind == "column" and nxt.start == t.end:
                 self.next()
-                return {"t": "tcol", "cardname": N.normalize(t.value), "name": N.normalize(nxt.value),
-                        "s": [t.start, nxt.end]}
+                return self.at({"t": "tcol", "cardname": N.normalize(t.value), "name": N.normalize(nxt.value),
+                                "s": [t.start, nxt.end]})
             return {"t": "val", "name": N.normalize(t.value), "s": s}
         if t.kind == "func":
             self.expect("(")
@@ -315,6 +315,39 @@ class _Parser:
         raise FormulaError(f"Unexpected “{t.text}”.", t.start, t.end)
 
 
+    def at_key(self) -> tuple[Any, dict | None, int]:
+        """What follows “@”: (literal row name, expression, end)."""
+        t = self.next()
+        if t.kind == "number":
+            return t.value, None, t.end
+        if t.kind in ("string", "board"):
+            return (N.normalize(t.value) if t.kind == "board" else t.value), None, t.end
+        if t.kind == "op" and t.value == "-":
+            u = self.next()
+            if u.kind == "number":
+                return -u.value, None, u.end
+            t = u
+        if t.kind == "punct" and t.text == "(":
+            inner = self.expr(0)
+            close = self.expect(")")
+            return None, inner, close.end
+        raise FormulaError("After @ write a row name, a number, or an expression in parentheses.", t.start, t.end)
+
+    def at(self, ref: dict) -> dict:
+        """`[column]@row`: one cell of a calc table, by row name."""
+        nxt = self.peek()
+        if nxt is None or nxt.kind != "punct" or nxt.text != "@":
+            return ref
+        self.next()
+        key, expr, end = self.at_key()
+        node = {"t": "at", "a": ref, "s": [ref["s"][0], end]}
+        if expr is not None:
+            node["b"] = expr
+        else:
+            node["key"] = key
+        return node
+
+
 def parse(src: str, custom: dict | None = None) -> dict:
     """`custom`: the board's own functions, NAME -> {"id", "params": [{"name", ...}]}."""
     return _Parser(src, custom).parse()
@@ -336,6 +369,9 @@ class Scope:
     board: Callable[[str], tuple | None]
     table_cols: Callable[[str], dict[str, str]]
     function_body: bool = False   # the body of a custom function: [name] are its variables
+    own_card: str | None = None   # the table the formula belongs to
+    own: tuple[str, str] | None = None   # (name, id) of the formula's own column, for PREV ("" name: any)
+    rows: Callable[[str], list[tuple[int, Any]] | None] = lambda card: None   # calc table: [(label, row name)]
 
 
 def _find(d: dict[str, str], name: str) -> str | None:
@@ -348,9 +384,67 @@ def _find(d: dict[str, str], name: str) -> str | None:
     return None
 
 
+def _same_key(a: Any, b: Any) -> bool:
+    """Row names match exactly, except that text ignores case and numbers ignore their type."""
+    if a is None or b is None:
+        return False
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a == b
+    if isinstance(a, (int, float, np.integer, np.floating)) and isinstance(b, (int, float, np.integer, np.floating)):
+        return float(a) == float(b)
+    return N.fold(str(a)) == N.fold(str(b))
+
+
+def find_row(rows: list[tuple[int, Any]], key: Any) -> int | None:
+    for label, name in rows:
+        if _same_key(name, key):
+            return label
+    if isinstance(key, str):   # a number written in braces: {2025}
+        try:
+            num = float(key)
+        except ValueError:
+            return None
+        for label, name in rows:
+            if _same_key(name, num):
+                return label
+    return None
+
+
 def resolve(ast: dict, scope: Scope) -> dict:
     def go(n: dict) -> dict:
         t = n["t"]
+        if t == "at":
+            if scope.function_body:
+                raise FormulaError("A function cannot refer to cells of a calc table; pass them to it.", *n["s"])
+            ref = go(n["a"])
+            card = scope.own_card if ref["t"] == "col" else ref["card"]
+            rows = scope.rows(card) if card else None
+            if rows is None:
+                what = "This table" if ref["t"] == "col" else f"“{ref['cardname']}”"
+                raise FormulaError(f"{what} is not a calc table: only calc tables have row names to use after @.",
+                                   *n["s"])
+            out = {**n, "a": ref, "card": card}
+            if "b" in n:
+                out["b"] = go(n["b"])
+            else:
+                label = find_row(rows, n["key"])
+                if label is None:
+                    raise FormulaError(f"No row called “{n['key']}” here.", *n["s"])
+                out["row"] = label
+            return out
+        if t == "call" and n["f"] == "PREV":
+            first = n["args"][0] if n["args"] else None
+            if first is None or first["t"] != "col":
+                raise FormulaError("PREV takes the formula's own column first, for example PREV([balance], 0).",
+                                   *n["s"])
+            if scope.own is None:
+                raise FormulaError("PREV only works in a formula column (or a calc table cell), naming its own "
+                                   "column.", *n["s"])
+            if scope.own[0] and N.fold(first["name"]) != N.fold(scope.own[0]):
+                raise FormulaError(f"PREV can only name the column its formula is in: "
+                                   f"{N.quote_column(scope.own[0])}. Use LAG for other columns.", *first["s"])
+            return {**n, "args": [{**first, "id": scope.own[1]}] + [go(x) for x in n["args"][1:]],
+                    "kw": {k: go(v) for k, v in n["kw"].items()}}
         if t == "col":
             if scope.cols is None:
                 raise FormulaError("Calc values have no own columns: write table[column].", *n["s"])
@@ -438,6 +532,40 @@ def reference_details(ast: dict) -> tuple[set[str], set[tuple[str, str]], set[tu
     return own, tcols, vals
 
 
+def row_refs(ast: dict | None) -> set[tuple[str, int]]:
+    """(calc table card id, row label) of every row named literally after @."""
+    out: set[tuple[str, int]] = set()
+
+    def go(n: dict):
+        if n["t"] == "at" and "row" in n:
+            out.add((n["card"], n["row"]))
+        for k in ("a", "b"):
+            if k in n:
+                go(n[k])
+        for x in n.get("items", []) + n.get("args", []) + list(n.get("kw", {}).values()):
+            go(x)
+    if ast:
+        go(ast)
+    return out
+
+
+def has_call(ast: dict | None, name: str) -> bool:
+    found = False
+
+    def go(n: dict):
+        nonlocal found
+        if n["t"] == "call" and n["f"] == name:
+            found = True
+        for k in ("a", "b"):
+            if k in n:
+                go(n[k])
+        for x in n.get("items", []) + n.get("args", []) + list(n.get("kw", {}).values()):
+            go(x)
+    if ast:
+        go(ast)
+    return found
+
+
 def function_refs(ast: dict | None) -> set[str]:
     """Ids of the custom functions an AST calls directly."""
     out: set[str] = set()
@@ -467,6 +595,8 @@ class Namer:
     func: Callable[[str], str] = lambda fid: fid               # custom function id -> NAME
     fdef: Callable[[str], dict | None] = lambda fid: None      # custom function id -> definition
     coltype: Callable[[str | None, str], str | None] = lambda card, col: None  # column kind, if known
+    rowname: Callable[[str, int], Any] = lambda card, label: None   # calc table row label -> row name
+    rowcol: Callable[[str], str | None] = lambda card: None          # calc table -> its row-name column
 
 
 _RENDER_PREC = {**BINARY_PREC}
@@ -494,6 +624,13 @@ def render(ast: dict, namer: Namer) -> str:
             return N.quote_board(card, fnames) + N.quote_column(col)
         if t == "val":
             return N.quote_board(namer.value(n["card"], n["vid"]) if "vid" in n else n["name"], fnames)
+        if t == "at":
+            if "b" in n:
+                return go(n["a"]) + "@(" + go(n["b"]) + ")"
+            key = namer.rowname(n["card"], n["row"]) if "row" in n else None
+            if key is None:
+                key = n.get("key")
+            return go(n["a"]) + "@" + _render_key(key, fnames)
         if t == "paren":
             return "(" + go(n["a"]) + ")"
         if t == "un":
@@ -520,6 +657,17 @@ def render(ast: dict, namer: Namer) -> str:
     return "=" + go(ast)
 
 
+def _render_key(key: Any, fnames) -> str:
+    if isinstance(key, (bool, np.bool_)):
+        return '"' + str(key) + '"'
+    if isinstance(key, (int, np.integer)):
+        return str(int(key))
+    if isinstance(key, (float, np.floating)):
+        f = float(key)
+        return str(int(f)) if f.is_integer() else repr(f)
+    return N.quote_board(str(key), fnames)
+
+
 # =============================================================================
 # Compiler -> pandas code
 # =============================================================================
@@ -537,6 +685,24 @@ class _C:
     uses: set[str] = field(default_factory=set)
     params: dict[str, tuple[str, str]] | None = None   # inside a custom function: var id -> (code, kind)
     depth: int = 0
+    # "vector": whole columns at once. "row": one row at a time inside scan() (PREV), with the
+    # row number `i`. "cell": one cell of a calc table on the board, row label `_r`.
+    # "rowx": one cell of a calc table in the exported script, row label `label`.
+    mode: str = "vector"
+    own_card: str | None = None
+    series: int = 0                     # > 0 inside the arguments of an aggregate or window function
+    hoist: list = field(default_factory=list)    # row mode: [(variable, code)] computed once before the loop
+    prev: dict = field(default_factory=dict)     # row mode: {"start": code, "by": code}
+    label: int | None = None            # rowx mode
+    prev_label: Callable[[int, str | None], int | None] | None = None   # rowx mode: the row before
+
+    def hoisted(self, code: str) -> str:
+        var = f"_h{len(self.hoist)}"
+        self.hoist.append((var, code))
+        return var
+
+    def scalar_rows(self) -> bool:
+        return self.mode != "vector" and self.series == 0
 
     def merge(self, kinds: list[str], n: dict) -> str:
         series = {k for k in kinds if _is_series(k)}
@@ -560,12 +726,54 @@ class _C:
 
 
 def compile_(ast: dict, namer: Namer, *, has_table: bool = True, df: str = "df") -> tuple[str, str]:
+    if has_call(ast, "PREV"):
+        return _compile_scan(ast, namer, df), "s"
     c = _C(namer, has_table, df)
     code, kind = _comp(ast, c)
     if kind.startswith("o:"):
         # a whole formula that is one column of another table: a single value (one-row table)
         code, kind = f"single_value({code})", "c"
     return code, kind
+
+
+def _compile_scan(ast: dict, namer: Namer, df: str) -> str:
+    """A formula column using PREV: a loop over the rows (helpers.scan), each row seeing the
+    value computed for the row before."""
+    c = _C(namer, True, df, mode="row")
+    expr, kind = _comp(ast, c)
+    if _is_series(kind):
+        raise FormulaError("This formula does not give one value per row.", *ast["s"])
+    inner = (f"scan(len({df}), lambda i, prev: {expr}, lambda i: {c.prev['start']}, {c.prev.get('by') or 'None'}, "
+             f"{df}.index)")
+    if not c.hoist:
+        return inner
+    names = ", ".join(v for v, _ in c.hoist)
+    vals = ", ".join(code for _, code in c.hoist)
+    return f"(lambda {names}: {inner})({vals})"
+
+
+def compile_cell(ast: dict, namer: Namer, own_card: str) -> str:
+    """One cell of a calc table on the board: `_r` is its row label; `_cell`, `_column`,
+    `_at`, `_prev` and `_pick` come from the calc table's evaluator."""
+    c = _C(namer, True, "_df", mode="cell", own_card=own_card)
+    code, kind = _comp(ast, c)
+    if kind == "s":
+        return f"_pick({code}, _r)"
+    if kind.startswith("o:"):
+        return f"single_value({code})"
+    return code
+
+
+def compile_rowx(ast: dict, namer: Namer, df: str, own_card: str, label: int,
+                 prev_label: Callable[[int, str | None], int | None]) -> str:
+    """One cell of a calc table in the exported script (row label `label`)."""
+    c = _C(namer, True, df, mode="rowx", own_card=own_card, label=label, prev_label=prev_label)
+    code, kind = _comp(ast, c)
+    if kind == "s":
+        return f"({code}).at[{label!r}]"
+    if kind.startswith("o:"):
+        return f"single_value({code})"
+    return code
 
 
 PARAM_KINDS = ("number", "text", "bool", "date", "any")
@@ -612,8 +820,7 @@ def _ucall(n: dict, c: _C) -> tuple[str, str]:
             raise FormulaError(f"{name}: “{p['name']}” takes {_KIND_WORD[want]}, but it was given "
                                f"{_KIND_WORD[got]}.", *a["s"])
     args = c.unify([_comp(a, c) for a in n["args"]])
-    sub = _C(c.namer, c.has_table, c.df, c.uses, params={p["id"]: a for p, a in zip(params, args)},
-             depth=c.depth + 1)
+    sub = replace(c, params={p["id"]: a for p, a in zip(params, args)}, depth=c.depth + 1)
     code, kind = _comp(fd["ast"], sub)
     return f"({code})", kind
 
@@ -647,9 +854,17 @@ def _comp(n: dict, c: _C) -> tuple[str, str]:
                 raise FormulaError("Unknown variable.", *n["s"])
             code, k = c.params[n["id"]]
             return f"({code})" if not code.isidentifier() else code, k
-        return f"{c.df}[{c.namer.col(n['id'])!r}]", "s"
+        return _own_col(n["id"], c)
     if t == "tcol":
-        return f"{c.namer.pyname(n['card'])}[{c.namer.tcol(n['card'], n['id'])!r}]", f"o:{n['card']}"
+        if c.mode in ("cell", "rowx") and n["card"] == c.own_card:
+            return _own_col(n["id"], c)
+        code = f"{c.namer.pyname(n['card'])}[{c.namer.tcol(n['card'], n['id'])!r}]"
+        if c.scalar_rows():
+            code = f"single_value({code})"
+            return (c.hoisted(code) if c.mode == "row" else code), "c"
+        return code, f"o:{n['card']}"
+    if t == "at":
+        return _at(n, c)
     if t == "val":
         return c.namer.pyvalue(n["card"], n["vid"]), "c"
     if t == "paren":
@@ -702,12 +917,145 @@ def _comp(n: dict, c: _C) -> tuple[str, str]:
         for kname in n["kw"]:
             if kname not in spec[3]:
                 raise FormulaError(f"{n['f']} has no argument “{kname}”.", *n["s"])
+        if n["f"] == "PREV":
+            return _prev(c, n, None, None)
+        if takes_columns(n) and c.scalar_rows():
+            # whole columns inside, one value for this row outside
+            c.series += 1
+            try:
+                args = [_comp(a, c) for a in n["args"]]
+                kw = {k: _comp(v, c) for k, v in n["kw"].items()}
+                code, kind = spec[2](c, n, args, kw)
+            finally:
+                c.series -= 1
+            if c.mode == "row":
+                if _is_series(kind):
+                    arr = "(" + code + ").to_numpy(dtype='object')"
+                    return f"{c.hoisted(arr)}[i]", "c"
+                return c.hoisted(code), "c"
+            if c.mode == "rowx" and _is_series(kind):
+                return f"({code}).at[{c.label!r}]", "c"
+            if c.mode == "cell" and _is_series(kind):
+                return f"_pick({code}, _r)", "c"
+            return code, kind
         args = [_comp(a, c) for a in n["args"]]
         if spec[4] in ("math", "logic", "text", "date"):
             args = c.unify(args)
         kw = {k: _comp(v, c) for k, v in n["kw"].items()}
         return spec[2](c, n, args, kw)
     raise FormulaError(f"Cannot compile {t}.", *n.get("s", (0, 0)))
+
+
+def takes_columns(n: dict) -> bool:
+    """A call whose arguments are whole columns (SUM([x])), not values of one row; MIN and MAX
+    of several arguments work value by value."""
+    if n["t"] != "call" or n["f"] not in FUNCTIONS:
+        return False
+    if n["f"] in ("MIN", "MAX") and len(n["args"]) > 1:
+        return False
+    return FUNCTIONS[n["f"]][4] in ("aggregate", "window", "lookup") and n["f"] != "PREV"
+
+
+def _own_col(colid: str, c: _C) -> tuple[str, str]:
+    """A column of the formula's own table: the whole column, or this row's value."""
+    if c.mode == "cell":
+        return (f"_cell(_r, {colid!r})", "c") if c.series == 0 else (f"_column({colid!r})", "s")
+    name = c.namer.col(colid)
+    if c.mode == "rowx" and c.series == 0:
+        return _rowx_cell(c, c.label, name), "c"
+    if c.mode == "row" and c.series == 0:
+        arr = f"{c.df}[{name!r}]" + ".to_numpy(dtype='object')"
+        return f"{c.hoisted(arr)}[i]", "c"
+    return f"{c.df}[{name!r}]", "s"
+
+
+def _at(n: dict, c: _C) -> tuple[str, str]:
+    """`[column]@row`: one cell of a calc table."""
+    ref = n["a"]
+    card = n["card"]
+    own = ref["t"] == "col" or card == c.own_card
+    if own and c.mode == "cell":
+        if "row" in n:
+            return f"_cell({n['row']!r}, {ref['id']!r})", "c"
+        key, kk = _comp(n["b"], c)
+        if _is_series(kk):
+            raise FormulaError("In a calc table, the row after @ must be a single value.", *n["b"]["s"])
+        return f"_at({ref['id']!r}, {key})", "c"
+    if ref["t"] == "col" or (own and c.mode == "rowx"):
+        table, colname = c.df, c.namer.col(ref["id"])
+    else:
+        table, colname = c.namer.pyname(card), c.namer.tcol(card, ref["id"])
+    if "row" in n:
+        if own and c.mode == "rowx":
+            return _rowx_cell(c, n["row"], colname), "c"
+        key = c.namer.rowname(card, n["row"])
+        if key is None:
+            return f"{table}.at[{n['row']!r}, {colname!r}]", "c"
+        return f"cell({table}, {c.namer.rowcol(card)!r}, {_lit(_py(key))}, {colname!r})", "c"
+    key, kk = _comp(n["b"], c)
+    return f"cell({table}, {c.namer.rowcol(card)!r}, {key}, {colname!r})", (kk if _is_series(kk) else "c")
+
+
+def _py(v: Any) -> Any:
+    """A row name as a plain Python value for generated code."""
+    if isinstance(v, np.generic):
+        v = v.item()
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    return v
+
+
+def _prev(c: _C, n: dict, args, kw) -> tuple[str, str]:
+    """PREV([own column], start, by=[group]): the value of this column in the row before."""
+    colid = n["args"][0]["id"]
+    if c.series > 0:
+        raise FormulaError("PREV cannot be used inside an aggregate or window function.", *n["s"])
+    if c.mode == "vector":
+        raise FormulaError("PREV only works in a formula column, naming its own column.", *n["s"])
+    start_node = n["args"][1]
+    by_node = n["kw"].get("by")
+    if by_node is not None and by_node["t"] != "col":
+        raise FormulaError("by= in PREV takes a column of this table, for example by=[group].", *by_node["s"])
+    if c.mode == "row":
+        shape = (_shape(start_node), _shape(by_node))
+        if c.prev:
+            if c.prev["shape"] != shape:
+                raise FormulaError("Every PREV in a formula must have the same start and by=.", *n["s"])
+            return "prev", "c"
+        start, _ks = _comp(start_node, c)
+        by = None
+        if by_node is not None:
+            by = f"{c.df}[{c.namer.col(by_node['id'])!r}].to_numpy(dtype='object')"
+        c.prev = {"start": start, "by": by, "shape": shape}
+        return "prev", "c"
+    if c.mode == "cell":
+        start, _ = _comp(start_node, c)
+        by = repr(by_node["id"]) if by_node is not None else "None"
+        return f"_prev(_r, {colid!r}, lambda: {start}, {by})", "c"
+    # rowx: the row before is known when the script is written
+    before = c.prev_label(c.label, by_node["id"] if by_node is not None else None)
+    if before is None:
+        return _comp(start_node, c)
+    return _rowx_cell(c, before, c.namer.col(colid)), "c"
+
+
+def _shape(n: dict | None) -> str:
+    """An AST without its text positions, to compare two formulas."""
+    def strip(x):
+        if isinstance(x, dict):
+            return {k: strip(v) for k, v in x.items() if k != "s"}
+        if isinstance(x, list):
+            return [strip(v) for v in x]
+        return x
+    return repr(strip(n))
+
+
+def _rowx_cell(c: _C, label: int, colname: str) -> str:
+    """A cell of the calc table being exported: by row name when the row has one."""
+    key = c.namer.rowname(c.own_card, label)
+    if key is None:
+        return f"{c.df}.at[{label!r}, {colname!r}]"
+    return f"cell({c.df}, {c.namer.rowcol(c.own_card)!r}, {_lit(_py(key))}, {colname!r})"
 
 
 # ---- function implementations ---------------------------------------------------
@@ -748,6 +1096,8 @@ def _if(c, n, args, kw):
     (cond, kc), (a, ka), (b, kb) = args
     k = c.merge([kc, ka, kb], n)
     if k == "c":
+        if c.mode != "vector":
+            return f"({a} if is_true({cond}) else {b})", k
         return f"({a} if {cond} else {b})", k
     idx = f"{c.df}.index" if k == "s" else f"{c.namer.pyname(k[2:])}.index"
     cnd = f"{cond}.fillna(False).astype(bool)" if _is_series(kc) else cond
@@ -763,7 +1113,7 @@ def _ifs(c, n, args, kw):
     if k == "c":
         chain = default
         for (cc, _), (v, _) in reversed(list(zip(pairs[0::2], pairs[1::2]))):
-            chain = f"({v} if {cc} else {chain})"
+            chain = f"({v} if is_true({cc}) else {chain})" if c.mode != "vector" else f"({v} if {cc} else {chain})"
         return chain, k
     idx = f"{c.df}.index" if k == "s" else f"{c.namer.pyname(k[2:])}.index"
     return f"pd.Series(np.select([{conds}], [{vals}], default={default}), index={idx})", k
@@ -1015,6 +1365,7 @@ FUNCTIONS: dict[str, tuple] = {
     "LAG": (1, 2, _window("LAG"), ("by",), "window"),
     "LEAD": (1, 2, _window("LEAD"), ("by",), "window"),
     "ROWNUM": (0, 0, _window("ROWNUM"), ("by",), "window"),
+    "PREV": (2, 2, _prev, ("by",), "window"),
     # lookup
     "LOOKUP": (3, 3, _lookup, (), "lookup"),
 }
@@ -1027,7 +1378,7 @@ _SAFE_BUILTINS = {k: __builtins__[k] if isinstance(__builtins__, dict) else geta
 
 
 def evaluate(code: str, ns: dict) -> Any:
-    env = {"__builtins__": _SAFE_BUILTINS, "pd": pd, "np": np, "single_value": single_value}
+    env = {"__builtins__": _SAFE_BUILTINS, "pd": pd, "np": np, **H.HELPERS}
     env.update(ns)
     return eval(code, env)  # noqa: S307 - code comes from our own compiler
 

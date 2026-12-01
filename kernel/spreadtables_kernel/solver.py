@@ -137,6 +137,11 @@ def run(board, setup: dict) -> dict:
         c = board.table(cid)
         board._bring_edits_up_to_date(c)
         rows = list(c.edited.index)
+        if c.calc:
+            # cells with their own formula (or a fixed value over a formula) are not variables
+            chosen = {v["col"] for v in vs}
+            fixed = {o["row"] for o in c.overrides() if o["col"] in chosen}
+            rows = [r for r in rows if r not in fixed]
         if not rows:
             raise SolverError(f"“{c.name}” has no rows.")
         names = []
@@ -148,7 +153,8 @@ def run(board, setup: dict) -> dict:
             names.append(name)
         blocks.append((c, [v["col"] for v in vs], names, rows))
         for v, name in zip(vs, names):
-            cur = pd.to_numeric(c.edited[name], errors="coerce").to_numpy(dtype="float64", na_value=np.nan)
+            cur = pd.to_numeric(c.edited.loc[rows, name], errors="coerce").to_numpy(dtype="float64",
+                                                                                 na_value=np.nan)
             for val in cur:
                 start = val if np.isfinite(val) else 0.0
                 if v["lo"] is not None:
@@ -207,8 +213,13 @@ def run(board, setup: dict) -> dict:
             written[c.id] = seg.copy()
             df = originals[c.id].copy(deep=False)
             for j, name in enumerate(names):
-                df[name] = pd.Series(np.asarray(seg[j * len(rows):(j + 1) * len(rows)], dtype="float64"),
-                                     index=df.index)
+                part = np.asarray(seg[j * len(rows):(j + 1) * len(rows)], dtype="float64")
+                if len(rows) == len(df):
+                    df[name] = pd.Series(part, index=df.index)
+                else:
+                    col = df[name].astype("float64")
+                    col.loc[rows] = part
+                    df[name] = col
             c.edited = df
             todo |= downstream[c.id]
         for nd in order:

@@ -161,6 +161,11 @@ export function newTable() {
   useStore.setState({ dialog: { kind: "newtable" } });
 }
 
+/** A calc table: rows named in its first column, any cell may have its own formula. */
+export function newCalcTable() {
+  useStore.setState({ dialog: { kind: "newtable", calc: true } });
+}
+
 export function openFunctions(fn?: string | null) {
   useStore.setState({ dialog: { kind: "functions", fn: fn ?? null } });
 }

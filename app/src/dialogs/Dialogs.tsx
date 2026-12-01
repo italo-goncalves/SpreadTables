@@ -9,7 +9,7 @@ import { I } from "../components/icons";
 import { saveScript } from "../actions";
 import { FileBrowser } from "./FileBrowser";
 import { basename } from "../paths";
-import { FunctionsDialog, NewTableDialog, SolverDialog } from "./Tools";
+import { CopyCalcDialog, FunctionsDialog, NewTableDialog, SolverDialog } from "./Tools";
 import { forget, keepCol, keepCols, recall, remember, useRemembered } from "../remember";
 
 export function Dialog({ title, children, foot, wide, onClose }: { title: ReactNode; children: ReactNode; foot?: ReactNode; wide?: boolean; onClose?: () => void }) {
@@ -1220,7 +1220,9 @@ export function Dialogs() {
     case "prefs":
       return <PrefsDialog />;
     case "newtable":
-      return <NewTableDialog />;
+      return <NewTableDialog calc={!!d.calc} />;
+    case "copycalc":
+      return <CopyCalcDialog card={d.card} />;
     case "functions":
       return <FunctionsDialog initial={d.fn ?? null} />;
     case "solver":

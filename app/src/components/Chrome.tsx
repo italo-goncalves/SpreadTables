@@ -8,6 +8,7 @@ import {
   newCalc,
   newPlot,
   newTable,
+  newCalcTable,
   closeTab,
   cycleTab,
   openBoard,
@@ -106,6 +107,9 @@ export function TopBar() {
       </button>
       <button className="btn" onClick={() => newTable()} title="New blank table">
         <I.table /> Table
+      </button>
+      <button className="btn" onClick={() => newCalcTable()} title="New calc table: name the rows, give any cell its own formula">
+        <I.calctable /> Calc table
       </button>
       <button className="btn" onClick={() => newCalc()} title="New calc card">
         <I.calc /> Calc
@@ -285,6 +289,7 @@ function paletteItems(): PaletteItem[] {
     { group: "File", label: "Export board as pandas script…", run: () => saveScript() },
     { group: "File", label: "Export all tables to XLSX…", run: () => exportTables(tables().map((t) => t.id)) },
     { group: "Board", label: "New blank table…", run: () => newTable() },
+    { group: "Board", label: "New calc table…", run: () => newCalcTable() },
     { group: "Board", label: "Board functions…", run: () => openFunctions() },
     { group: "Board", label: "Solver…", run: () => openSolver() },
     { group: "Board", label: "New calc card", run: () => newCalc() },

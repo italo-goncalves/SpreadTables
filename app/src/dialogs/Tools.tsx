@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { cmd, toast, useStore } from "../store";
-import type { CalcMeta, FuncMeta, FuncParam, ParamKind, SolverConstraint, SolverResult, SolverSetup, SolverVar } from "../types";
+import type { CalcMeta, TableMeta, FuncMeta, FuncParam, ParamKind, SolverConstraint, SolverResult, SolverSetup, SolverVar } from "../types";
 import { I } from "../components/icons";
 import { Dialog } from "./Dialogs";
 import { forget, recall, remember, useRemembered } from "../remember";
@@ -20,23 +20,37 @@ const COL_KINDS: [string, string][] = [
   ["date", "date"],
 ];
 
-export function NewTableDialog() {
-  const [name, setName] = useState("table");
-  const [rows, setRows] = useRemembered("newtable.rows", 10);
-  const [cols, setCols] = useRemembered<{ name: string; kind: string }[]>("newtable.cols", [
-    { name: "A", kind: "float" },
-    { name: "B", kind: "float" },
-    { name: "C", kind: "float" },
-  ]);
+export function NewTableDialog({ calc = false }: { calc?: boolean }) {
+  const key = calc ? "newcalc" : "newtable";
+  const [name, setName] = useState(calc ? "calc table" : "table");
+  const [rows, setRows] = useRemembered(`${key}.rows`, calc ? 5 : 10);
+  const [cols, setCols] = useRemembered<{ name: string; kind: string }[]>(
+    `${key}.cols`,
+    calc
+      ? [
+          { name: "item", kind: "text" },
+          { name: "value", kind: "float" },
+        ]
+      : [
+          { name: "A", kind: "float" },
+          { name: "B", kind: "float" },
+          { name: "C", kind: "float" },
+        ],
+  );
   const [busy, setBusy] = useState(false);
   const setCol = (i: number, p: Partial<{ name: string; kind: string }>) => setCols(cols.map((c, j) => (j === i ? { ...c, ...p } : c)));
   const names = cols.map((c) => c.name.trim().toLowerCase());
   const dup = names.some((n, i) => n && names.indexOf(n) !== i);
   const empty = cols.some((c) => !c.name.trim());
-  const valid = !!name.trim() && cols.length > 0 && !dup && !empty && rows >= 0 && rows <= 1_000_000;
+  const tooBig = calc && rows * cols.length > CALC_MAX_CELLS;
+  const valid = !!name.trim() && cols.length > 0 && !dup && !empty && rows >= 0 && rows <= 1_000_000 && !tooBig;
   const go = async () => {
     setBusy(true);
-    const r = await cmd<{ card: string }>("new_table", { name, rows, columns: cols.map((c) => ({ name: c.name.trim(), kind: c.kind })) });
+    const r = await cmd<{ card: string }>(calc ? "new_calc_table" : "new_table", {
+      name,
+      rows,
+      columns: cols.map((c) => ({ name: c.name.trim(), kind: c.kind })),
+    });
     setBusy(false);
     if (r) {
       useStore.setState({ selected: r.card, dialog: null });
@@ -51,11 +65,17 @@ export function NewTableDialog() {
   };
   return (
     <Dialog
-      title="New blank table"
+      title={calc ? "New calc table" : "New blank table"}
       foot={
         <>
           <span className="muted small" style={{ marginRight: "auto" }}>
-            {dup ? "Two columns have the same name." : empty ? "Every column needs a name." : "Type values in or paste them; types can change later."}
+            {dup
+              ? "Two columns have the same name."
+              : empty
+                ? "Every column needs a name."
+                : tooBig
+                  ? `A calc table holds at most ${CALC_MAX_CELLS.toLocaleString()} cells.`
+                  : "Type values in or paste them; types can change later."}
           </span>
           <button className="btn" onClick={close}>
             Cancel
@@ -101,10 +121,74 @@ export function NewTableDialog() {
           </button>
         </div>
       </div>
-      <div className="muted small">
-        A one-row table of numbers works as a set of parameters: other tables can use its columns as single values, for example{" "}
-        <span className="mono">=[x] * params[k]</span>, and the solver can change them.
+      {calc ? (
+        <div className="muted small">
+          The first column holds the row names. Type <span className="mono">=…</span> in any other cell to give it its own formula, and refer to a cell
+          by its row name: <span className="mono">=[value]@Revenue - [value]@Cost</span>. Where every row follows one rule, a formula column is simpler.
+        </div>
+      ) : (
+        <div className="muted small">
+          A one-row table of numbers works as a set of parameters: other tables can use its columns as single values, for example{" "}
+          <span className="mono">=[x] * params[k]</span>, and the solver can change them.
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+const CALC_MAX_CELLS = 10_000;
+
+// ---- copy as calc table ------------------------------------------------------------------------
+
+export function CopyCalcDialog({ card }: { card: string }) {
+  const t = useStore((s) => s.board.cards.find((c) => c.id === card)) as TableMeta | undefined;
+  const firstText = t?.columns.find((c) => c.kind === "text") ?? t?.columns[0];
+  const [rownames, setRownames] = useState(firstText?.id ?? "");
+  const [name, setName] = useState(t ? `${t.name} calc` : "calc table");
+  const [busy, setBusy] = useState(false);
+  if (!t) return null;
+  const cells = t.nrows * t.columns.length;
+  const tooBig = cells > CALC_MAX_CELLS;
+  const go = async () => {
+    setBusy(true);
+    const r = await cmd<{ card: string }>("copy_as_calc_table", { card, rownames, name });
+    setBusy(false);
+    if (r) useStore.setState({ selected: r.card, dialog: null });
+  };
+  return (
+    <Dialog
+      title={`Copy ${t.name} as calc table`}
+      foot={
+        <>
+          <span className="muted small" style={{ marginRight: "auto" }}>
+            {tooBig ? `${cells.toLocaleString()} cells: a calc table holds at most ${CALC_MAX_CELLS.toLocaleString()}.` : "Copies the values once; the copy is not linked to this table."}
+          </span>
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn primary" disabled={busy || tooBig || !name.trim()} onClick={go}>
+            Copy
+          </button>
+        </>
+      }
+    >
+      <div className="grid2">
+        <div className="field">
+          <label>Name</label>
+          <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !tooBig && go()} />
+        </div>
+        <div className="field">
+          <label>Row names from</label>
+          <select className="input" value={rownames} onChange={(e) => setRownames(e.target.value)}>
+            {t.columns.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
+      <div className="muted small">Each row needs its own name in that column: formulas find rows by it, as in <span className="mono">=[value]@Revenue</span>.</div>
     </Dialog>
   );
 }

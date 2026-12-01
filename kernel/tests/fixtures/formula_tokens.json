@@ -1,4 +1,8 @@
 [
+  {"formula": "=[amount]@Revenue - pnl[amount]@{Gross margin}",
+   "tokens": [["punct", "="], ["column", "[amount]"], ["punct", "@"], ["board", "Revenue"], ["op", "-"], ["board", "pnl"], ["column", "[amount]"], ["punct", "@"], ["board", "{Gross margin}"]]},
+  {"formula": "=[closing]@([year] - 1) ?? PREV([x], 0)",
+   "tokens": [["punct", "="], ["column", "[closing]"], ["punct", "@"], ["punct", "("], ["column", "[year]"], ["op", "-"], ["number", "1"], ["punct", ")"], ["op", "??"], ["func", "PREV"], ["punct", "("], ["column", "[x]"], ["punct", ","], ["number", "0"], ["punct", ")"]]},
   {"formula": "=[price] * [qty]",
    "tokens": [["punct", "="], ["column", "[price]"], ["op", "*"], ["column", "[qty]"]]},
   {"formula": "={sales 2026}[unit price]",

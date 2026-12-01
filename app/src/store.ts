@@ -17,7 +17,8 @@ export type DialogState =
   | { kind: "confirm"; title: string; body: string; ok: string; onOk: () => void }
   | { kind: "console" }
   | { kind: "prefs" }
-  | { kind: "newtable" }
+  | { kind: "newtable"; calc?: boolean }
+  | { kind: "copycalc"; card: string }
   | { kind: "functions"; fn?: string | null }
   | { kind: "solver"; objective?: { card: string; value: string }; solver?: string }
   | null;

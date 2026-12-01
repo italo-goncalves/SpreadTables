@@ -312,6 +312,34 @@ browser blocks clipboard writes); copy and paste use Glide's own handlers.
 - **Not verified:** the desktop web view zoom and the WebKitGTK pixel ratio were checked
   only in the browser build (Chromium).
 
+## Calc tables and PREV (2026-12-01)
+
+Design in SPEC 7.8 and 8.3, the decision in `docs/adr/0001-cell-formulas-only-in-calc-tables.md`,
+terms in `GLOSSARY.md`.
+
+- **Calc tables are source tables** with a `calc` record: the row-name column and the cells
+  with their own formula or value. Everything for tables (views, plots, reshapes, edits,
+  undo, save) works on them unchanged. Row names are checked for uniqueness on every edit
+  (text ignores case; `2025` and `2025.0` are the same name).
+- **Evaluated one cell at a time** (`calctable.py`): each cell is computed when first
+  needed and remembered, with loop detection per cell, so an opening balance can use last
+  year's closing balance in another column. Column formulas run per row there too
+  (cheap: at most 10,000 cells). On the board's dependency graph a calc table is one
+  node, so a calc value that both uses a calc table and is used by it is reported as a
+  loop even when no cell would actually loop.
+- **Literal row names are stored as row labels** in the formula, so renaming a row
+  rewrites every formula, and deleting a row that a formula names is refused.
+- **PREV** compiles to `scan(len(df), lambda i, prev: …, lambda i: start, groups, index)`;
+  columns are turned into arrays once before the loop and aggregates (`SUM([x])`) are
+  computed once. Timings on 1,000,000 rows: `PREV([b], 0) + [in]` 0.6 s;
+  `MAX(PREV([b], 0) * 0.9 + [in], 0)` 1.9 s; with `by=` and `SUM` 0.9 s.
+- **IF in one row** (PREV and calc tables) treats a missing condition as false
+  (`is_true`), as whole-column IF already did.
+- **Toolbar:** below 1180 px wide, its text buttons show only their icons; with the new
+  Calc table button the labels no longer fitted a 1024 px window.
+- **Checked in the browser build:** creating a calc table, typing a cell formula, value
+  overrides, the loop error, the suggestion and its button, Copy as calc table.
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.
