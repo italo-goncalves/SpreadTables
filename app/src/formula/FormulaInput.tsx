@@ -20,6 +20,8 @@ interface Props {
   fn?: { params: FuncParam[]; id?: string | null; name: string };
   /** Clicking outside the box submits, as Enter does (an editor opened in place). */
   submitOnBlur?: boolean;
+  /** No live check by the kernel (formulas checked where they run, such as Sample table columns). */
+  noCheck?: boolean;
 }
 
 interface Suggestion {
@@ -68,7 +70,7 @@ function callAt(text: string, pos: number): string | null {
   return null;
 }
 
-export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, autoFocus, placeholder, compact, onCheck, fn, submitOnBlur }: Props) {
+export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, autoFocus, placeholder, compact, onCheck, fn, submitOnBlur, noCheck }: Props) {
   const ta = useRef<HTMLTextAreaElement>(null);
   const pre = useRef<HTMLPreElement>(null);
   const [tip, setTip] = useState<{ doc: FnDoc; x: number; y: number } | null>(null);
@@ -81,7 +83,7 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
 
   // debounced kernel check
   useEffect(() => {
-    if (!value.trim()) {
+    if (!value.trim() || noCheck) {
       setCheck(null);
       onCheck?.(false);
       return;

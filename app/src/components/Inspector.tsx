@@ -467,6 +467,32 @@ function TableInspector({ t }: { t: TableMeta }) {
       {selCol?.card === t.id && <ColumnSection t={t} colId={selCol.col} />}
       {t.calc && <CalcTableSection t={t} />}
       {t.origin.recipe?.op === "clean" && <CleanSteps t={t} />}
+      {t.sample && (
+        <div className="insp-sec">
+          <h4>
+            Sample table
+            <button className="btn outline" onClick={() => useStore.setState({ dialog: { kind: "sample", card: t.id } })}>
+              Edit
+            </button>
+          </h4>
+          <div className="small muted" style={{ marginBottom: 6 }}>
+            {t.sample.resample
+              ? `A bootstrap resample (${t.sample.resample.mode === "strata" ? `within groups of ${t.sample.resample.by}` : t.sample.resample.mode === "block" ? `runs of ${t.sample.resample.block} rows` : "any row"})`
+              : `${t.sample.n.toLocaleString()} rows of draws`}
+            , seed {t.sample.seed}
+            {t.sample.corr && `, rank correlation between ${t.sample.corr.cols.join(", ")}`}.
+          </div>
+          {t.sample.columns.map((c) => (
+            <div key={c.name} className="small" style={{ marginBottom: 4 }}>
+              <span className="tk-column mono">[{c.name}]</span> <span className="mono muted">{c.text}</span>
+              {c.error && <div className="fx-msg err">{c.error}</div>}
+            </div>
+          ))}
+          <button className="btn outline" style={{ marginTop: 6 }} onClick={() => cmd("redraw", { card: t.id })}>
+            ⟳ Redraw with a new seed
+          </button>
+        </div>
+      )}
       {t.derived && (
         <div className="insp-sec">
           <h4>

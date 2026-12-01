@@ -694,6 +694,7 @@ class _C:
     hoist: list = field(default_factory=list)    # row mode: [(variable, code)] computed once before the loop
     prev: dict = field(default_factory=dict)     # row mode: {"start": code, "by": code}
     label: int | None = None            # rowx mode
+    random: tuple[str, str] | None = None   # in a Sample table: (generator variable, number of rows)
     prev_label: Callable[[int, str | None], int | None] | None = None   # rowx mode: the row before
 
     def hoisted(self, code: str) -> str:
@@ -725,10 +726,12 @@ class _C:
                 for code, k in args]
 
 
-def compile_(ast: dict, namer: Namer, *, has_table: bool = True, df: str = "df") -> tuple[str, str]:
+def compile_(ast: dict, namer: Namer, *, has_table: bool = True, df: str = "df",
+             random: tuple[str, str] | None = None) -> tuple[str, str]:
+    """`random`: (generator variable, row count) in a Sample table, where draws are allowed."""
     if has_call(ast, "PREV"):
         return _compile_scan(ast, namer, df), "s"
-    c = _C(namer, has_table, df)
+    c = _C(namer, has_table, df, random=random)
     code, kind = _comp(ast, c)
     if kind.startswith("o:"):
         # a whole formula that is one column of another table: a single value (one-row table)
@@ -939,7 +942,7 @@ def _comp(n: dict, c: _C) -> tuple[str, str]:
                 return f"_pick({code}, _r)", "c"
             return code, kind
         args = [_comp(a, c) for a in n["args"]]
-        if spec[4] in ("math", "logic", "text", "date"):
+        if spec[4] in ("math", "logic", "text", "date", "distribution", "random"):
             args = c.unify(args)
         kw = {k: _comp(v, c) for k, v in n["kw"].items()}
         return spec[2](c, n, args, kw)
@@ -1323,6 +1326,86 @@ def _text(c, n, args, kw):
     return (f"{a}.astype('str')", k) if _is_series(k) else (f"str({a})", k)
 
 
+# ---- distributions (SPEC 17.6) -----------------------------------------------------
+# family -> (function name, parameter names, what the parameters mean)
+FAMILIES: dict[str, tuple[str, tuple[str, ...], str]] = {
+    "normal": ("NORMAL", ("mean", "sd"), "the normal distribution"),
+    "lognormal": ("LOGNORMAL", ("meanlog", "sdlog"), "the lognormal distribution (mean and standard deviation of "
+                                                     "the logarithm)"),
+    "uniform": ("UNIFORM", ("low", "high"), "the uniform distribution"),
+    "triangular": ("TRIANGULAR", ("low", "mode", "high"), "the triangular distribution"),
+    "pert": ("PERT", ("low", "mode", "high"), "the PERT (beta) distribution, smoother than the triangular"),
+    "truncnormal": ("TRUNCNORMAL", ("mean", "sd", "low", "high"), "the normal distribution cut to [low, high]"),
+    "beta": ("BETA", ("a", "b"), "the beta distribution on 0 to 1"),
+    "gamma": ("GAMMA", ("shape", "scale"), "the gamma distribution"),
+    "exponential": ("EXPONENTIAL", ("rate",), "the exponential distribution (mean 1/rate)"),
+    "weibull": ("WEIBULL", ("shape", "scale"), "the Weibull distribution"),
+    "student_t": ("STUDENT_T", ("df",), "Student's t distribution"),
+    "chisq": ("CHISQ", ("df",), "the chi-squared distribution"),
+    "poisson": ("POISSON", ("rate",), "the Poisson distribution of counts"),
+    "binomial": ("BINOMIAL", ("trials", "p"), "the binomial distribution: successes in that many trials"),
+    "negbinomial": ("NEGBINOMIAL", ("successes", "p"), "the negative binomial distribution: failures before "
+                                                       "that many successes"),
+    "geometric": ("GEOMETRIC", ("p",), "the geometric distribution: trials up to the first success"),
+    "bernoulli": ("BERNOULLI", ("p",), "the Bernoulli distribution: 1 with probability p, else 0"),
+}
+DISCRETE = {"poisson", "binomial", "negbinomial", "geometric", "bernoulli"}
+
+
+def _random_only(n: dict, c: _C):
+    if c.random is None:
+        raise FormulaError(f"{n['f']} draws random numbers: it works only in a Sample table.", *n["s"])
+    return c.random
+
+
+def _draw(family: str):
+    def f(c, n, args, kw):
+        rng, size = _random_only(n, c)
+        params = ", ".join(a for a, _ in args)
+        return f"pd.Series(draw({rng}, {family!r}, {size}, {params}), index={c.df}.index)", "s"
+    return f
+
+
+def _dist(kind: str, family: str):
+    def f(c, n, args, kw):
+        code = ", ".join(a for a, _ in args)
+        return f"dist_{kind}({family!r}, {code})", c.merge([k for _, k in args], n)
+    return f
+
+
+def _choice(c, n, args, kw):
+    rng, size = _random_only(n, c)
+    if all(_is_series(k) for _, k in args) and len(args) <= 2:
+        vals = args[0][0]
+        w = args[1][0] if len(args) > 1 else "None"
+    else:
+        if len(args) % 2:
+            raise FormulaError("CHOICE takes values and their weights in pairs: CHOICE(\"a\", 3, \"b\", 1), or "
+                               "a column of values and one of weights.", *n["s"])
+        vals = "[" + ", ".join(a for a, _ in args[0::2]) + "]"
+        w = "[" + ", ".join(a for a, _ in args[1::2]) + "]"
+    return f"pd.Series(draw_choice({rng}, {size}, {vals}, {w}), index={c.df}.index)", "s"
+
+
+def _resample(c, n, args, kw):
+    rng, size = _random_only(n, c)
+    (a, k), = args
+    if not _is_series(k):
+        raise FormulaError("RESAMPLE takes a column, whose values are drawn again.", *n["s"])
+    return f"pd.Series({rng}.choice({a}.dropna().to_numpy(), size={size}), index={c.df}.index)", "s"
+
+
+_DIST_FUNCS: dict[str, tuple] = {}
+for _fam, (_name, _params, _what) in FAMILIES.items():
+    _k = len(_params)
+    _DIST_FUNCS[_name] = (_k, _k, _draw(_fam), (), "random")
+    _DIST_FUNCS[f"PDF_{_name}"] = (_k + 1, _k + 1, _dist("pdf", _fam), (), "distribution")
+    _DIST_FUNCS[f"CDF_{_name}"] = (_k + 1, _k + 1, _dist("cdf", _fam), (), "distribution")
+    _DIST_FUNCS[f"QUANTILE_{_name}"] = (_k + 1, _k + 1, _dist("quantile", _fam), (), "distribution")
+_DIST_FUNCS["CHOICE"] = (1, 99, _choice, (), "random")
+_DIST_FUNCS["RESAMPLE"] = (1, 1, _resample, (), "random")
+
+
 # name -> (min args, max args, compiler, allowed keyword args, category)
 FUNCTIONS: dict[str, tuple] = {
     # math
@@ -1392,6 +1475,8 @@ FUNCTIONS: dict[str, tuple] = {
     "LUMPMIN": (2, 3, _lump("lump_min"), (), "window"),
     # lookup
     "LOOKUP": (3, 3, _lookup, (), "lookup"),
+    # distributions and random draws
+    **_DIST_FUNCS,
 }
 
 FUNCTION_NAMES = frozenset(FUNCTIONS)

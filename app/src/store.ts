@@ -24,6 +24,7 @@ export type DialogState =
   | { kind: "validation"; card: string; cols: string[] }
   | { kind: "clean"; card: string; col: string; tab?: "tidy" | "similar" | "regroup" | "split" | "merge" }
   | { kind: "neardup"; card: string }
+  | { kind: "sample"; card?: string; source?: string }
   | { kind: "functions"; fn?: string | null }
   | { kind: "solver"; objective?: { card: string; value: string }; solver?: string }
   | null;
@@ -263,6 +264,8 @@ kernel.on("board", (b: BoardMeta) => {
   const selected = s.selected && b.cards.some((c) => c.id === s.selected) ? s.selected : null;
   useStore.setState({ board: b, progress, selected });
 });
+kernel.on("error", (e: { message: string }) => toast("error", e.message));
+
 kernel.on("progress", (p: { card: string; label: string }) => {
   useStore.setState((s) => ({ progress: { ...s.progress, [p.card]: p.label } }));
 });

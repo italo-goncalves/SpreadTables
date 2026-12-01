@@ -10,6 +10,7 @@ import { saveScript } from "../actions";
 import { FileBrowser } from "./FileBrowser";
 import { FunctionHelpDialog } from "../formula/FunctionHelp";
 import { CleanDialog, NearDuplicatesDialog } from "./Clean";
+import { SampleDialog } from "./Sample";
 import { basename } from "../paths";
 import { CopyCalcDialog, FunctionsDialog, NewTableDialog, SolverDialog, ValidationDialog } from "./Tools";
 import { forget, keepCol, keepCols, recall, remember, useRemembered } from "../remember";
@@ -1289,6 +1290,8 @@ export function Dialogs() {
       return <CopyCalcDialog card={d.card} />;
     case "clean":
       return <CleanDialog card={d.card} col={d.col} tab={d.tab} />;
+    case "sample":
+      return <SampleDialog card={d.card} source={d.source} />;
     case "neardup":
       return <NearDuplicatesDialog card={d.card} />;
     case "validation":

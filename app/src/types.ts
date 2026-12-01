@@ -89,6 +89,15 @@ export interface TableMeta extends CardBase {
   uses: Record<string, string[]>;
   calc?: CalcTableInfo; // a calc table
   clean?: CleanStep[]; // a Cleaned table's steps, with what each changed
+  sample?: SampleInfo; // a Sample table
+}
+
+export interface SampleInfo {
+  n: number;
+  seed: number;
+  resample: { mode: "plain" | "strata" | "block"; by?: string; block?: number } | null;
+  corr: { cols: string[]; matrix: number[][] } | null;
+  columns: { name: string; text: string; error: string | null }[];
 }
 
 export interface CleanStep {

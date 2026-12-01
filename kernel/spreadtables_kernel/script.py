@@ -269,8 +269,8 @@ def export(board: Board, path: str | None = None) -> tuple[str, dict[str, pd.Dat
             head.append(f"#   {f['name']}({sig}) {f['text']}" + (f"  -- {f['doc']}" if f["doc"] else ""))
     joined = "\n".join(body)
     used_helpers |= {name for name in helpers.HELPERS if f"{name}(" in joined}
-    if "scan" in used_helpers:
-        used_helpers.add("tidy")
+    for h in list(used_helpers):
+        used_helpers |= helpers.NEEDS.get(h, set())
     for h in sorted(used_helpers):
         head += ["", "", inspect.getsource(helpers.HELPERS[h]).rstrip()]
     text = "\n".join(head + [""] + body) + "\n"

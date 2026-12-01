@@ -302,6 +302,7 @@ function paletteItems(): PaletteItem[] {
     { group: "Board", label: "New blank table…", run: () => newTable() },
     { group: "Board", label: "New calc table…", run: () => newCalcTable() },
     { group: "Board", label: "New text card (notes)", run: () => newTextCard() },
+    { group: "Board", label: "New Sample table (random draws)…", run: () => useStore.setState({ dialog: { kind: "sample" } }) },
     { group: "Board", label: "Board functions…", run: () => openFunctions() },
     { group: "Help", label: "Formula functions (every function by category)", run: () => openFunctionHelp() },
     { group: "Board", label: "Solver…", run: () => openSolver() },

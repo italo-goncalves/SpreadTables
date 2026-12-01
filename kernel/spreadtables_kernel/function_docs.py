@@ -17,6 +17,8 @@ CATEGORIES = {
     "aggregate": "Aggregates",
     "window": "Window (row order)",
     "lookup": "Lookup",
+    "distribution": "Distributions",
+    "random": "Random draws (Sample tables only)",
 }
 
 # name -> (syntax, description, example)
@@ -137,6 +139,37 @@ DOCS: dict[str, tuple[str, str, str]] = {
                "For each key, the value from the first row of the other table whose key column matches; missing "
                "when none does.", "=LOOKUP([sku], products[sku], products[name])"),
 }
+
+
+def _distribution_docs() -> dict[str, tuple[str, str, str]]:
+    """Help for the distribution and draw functions, written from formula.FAMILIES."""
+    from .formula import DISCRETE, FAMILIES
+    example = {"normal": "100, 15", "lognormal": "0, 0.5", "uniform": "0, 1", "triangular": "2, 5, 9",
+               "pert": "2, 5, 9", "truncnormal": "0, 1, -1, 2", "beta": "2, 5", "gamma": "2, 1.5",
+               "exponential": "0.5", "weibull": "1.5, 3", "student_t": "5", "chisq": "3", "poisson": "4",
+               "binomial": "10, 0.3", "negbinomial": "3, 0.4", "geometric": "0.25", "bernoulli": "0.1"}
+    out: dict[str, tuple[str, str, str]] = {}
+    for fam, (name, params, what) in FAMILIES.items():
+        ps = ", ".join(params)
+        ex = example[fam]
+        out[name] = (f"{name}({ps})", f"A random draw from {what}, one per row of the Sample table.",
+                     f"={name}({ex})")
+        dens = "probability of exactly x" if fam in DISCRETE else "density at x"
+        out[f"PDF_{name}"] = (f"PDF_{name}(x, {ps})", f"The {dens} for {what}.", f"=PDF_{name}([x], {ex})")
+        out[f"CDF_{name}"] = (f"CDF_{name}(x, {ps})", f"The probability of a value at most x for {what}.",
+                              f"=1 - CDF_{name}([x], {ex})")
+        out[f"QUANTILE_{name}"] = (f"QUANTILE_{name}(p, {ps})",
+                                   f"The value below which a fraction p of {what} lies.",
+                                   f"=QUANTILE_{name}(0.95, {ex})")
+    out["CHOICE"] = ("CHOICE(value, weight, value, weight, …)  ·  CHOICE(values, weights)",
+                     "A random value, each with the chance its weight gives (equal chances without weights); the "
+                     "values and weights can be two columns of a table.", '=CHOICE("low", 3, "high", 1)')
+    out["RESAMPLE"] = ("RESAMPLE(column)", "A random value from the column, drawn with replacement (an empirical "
+                       "distribution).", "=RESAMPLE(faithful[waiting])")
+    return out
+
+
+DOCS.update(_distribution_docs())
 
 
 def as_json() -> dict[str, dict]:
