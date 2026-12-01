@@ -340,6 +340,23 @@ terms in `GLOSSARY.md`.
 - **Checked in the browser build:** creating a calc table, typing a cell formula, value
   overrides, the loop error, the suggestion and its button, Copy as calc table.
 
+## Editing, arrows and function help (2026-12-01)
+
+- **Clicking outside ends an edit.** The board's pan and drag handlers cancel the
+  browser's focus change, so a card title, a calc value's formula or any field on a card
+  kept the focus when the board was clicked. The board wrapper now blurs the focused field
+  on any pointer-down outside it; editors opened in place keep what was typed (card
+  titles and calc formulas save, as Enter does; Escape still discards). A blur caused by
+  switching windows does not end the edit. Menus close on a pointer-down anywhere outside
+  them, listened for in the capture phase because the board stops those events bubbling.
+- **Arrows join the nearest sides.** Each lineage arrow leaves from the middle of one side
+  of its source card and enters the middle of one side of its target, chosen to make it
+  shortest (`edgeSides.ts`), never through a side facing away; overlapping cards fall
+  back to right-to-left. Arrows may pass behind a card between the two.
+- **Function help** lives in `function_docs.py` and reaches the app in the kernel's hello
+  reply. Opening the help page from a dialog (the formula column dialog) returns to that
+  dialog when the page closes.
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.

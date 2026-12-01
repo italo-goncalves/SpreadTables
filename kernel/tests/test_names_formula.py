@@ -192,3 +192,19 @@ def test_eval_window():
     assert v.isna().iloc[0] and v.iloc[1] == 10
     v, _ = ev("=ROWNUM()")
     assert v.tolist() == [1, 2, 3, 4]
+
+
+# ---- function help ---------------------------------------------------------------------------
+
+def test_every_function_is_documented_and_the_reference_is_current():
+    from spreadtables_kernel import function_docs as D
+    assert set(D.DOCS) == set(F.FUNCTIONS)
+    for name, (syntax, description, example) in D.DOCS.items():
+        assert syntax.startswith(name + "("), name
+        assert description.endswith("."), name
+        F.parse(example)   # every example is a valid formula
+    assert {spec[4] for spec in F.FUNCTIONS.values()} <= set(D.CATEGORIES)
+    ref = os.path.join(os.path.dirname(__file__), "..", "..", "docs", "functions.md")
+    with open(ref, encoding="utf-8") as fh:
+        assert fh.read() == D.markdown(F.FUNCTIONS), \
+            "docs/functions.md is out of date: run python -m spreadtables_kernel.function_docs > ../docs/functions.md"

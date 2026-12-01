@@ -364,6 +364,14 @@ names that differ only by case, and names that are 255 characters long.
 - **Lookup:** `LOOKUP`
 - **Position:** `FIRST LAST` (added with the solver work)
 
+Every function has a syntax line, a description and an example in
+`kernel/spreadtables_kernel/function_docs.py`, the one place they are written. The
+formula editor shows them when the pointer is over a function name and under the
+highlighted suggestion; the **Formula functions** page (toolbar `?`, F1, or the
+Functions link under a formula) lists them by category with a search box, with the
+board's own functions last. `docs/functions.md` is generated from the same file, and a
+test fails when a function has no help or the Markdown file is out of date.
+
 ### 7.5 Calc card
 
 A calc card holds named values for scalars and key figures, shown as rows of

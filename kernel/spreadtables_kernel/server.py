@@ -23,7 +23,7 @@ import time
 import traceback
 from typing import Any, Callable
 
-from . import analysis, fileio, formula, persist, plots, script
+from . import analysis, fileio, formula, function_docs, persist, plots, script
 from . import names as N
 from .board import Board, CommandError, TableCard
 from .edits import EditError
@@ -195,8 +195,10 @@ class Kernel:
     def m_hello(self):
         print(f"spreadtables kernel {VERSION}: interface connected", file=sys.stderr, flush=True)
         return {"version": VERSION, "keywords": sorted(N.KEYWORDS),
-                "functions": {k: {"category": v[4], "min": v[0], "max": v[1], "kw": list(v[3])}
+                "functions": {k: {"category": v[4], "min": v[0], "max": v[1], "kw": list(v[3]),
+                                  **function_docs.as_json().get(k, {})}
                               for k, v in formula.FUNCTIONS.items()},
+                "categories": function_docs.CATEGORIES,
                 "aggs": list(plots.AGGS), "marks": list(plots.MARKS), "cwd": os.getcwd(),
                 "home": os.path.expanduser("~")}
 
