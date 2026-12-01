@@ -26,9 +26,10 @@ import { cmd, useStore } from "../store";
 import { levelAtOrBelow, MAX_ZOOM, MIN_ZOOM, nearestLevel, setZoomSource, stepLevel } from "../zoom";
 import { nearestSides, Rect, Side } from "../edgeSides";
 import { CalcNode, PlotNode, TableNode } from "./Cards";
+import { TextNode, TileNode } from "./Notes";
 import { I } from "./icons";
 
-const nodeTypes = { table: TableNode, plot: PlotNode, calc: CalcNode };
+const nodeTypes = { table: TableNode, plot: PlotNode, calc: CalcNode, tile: TileNode, text: TextNode };
 
 const POSITION: Record<Side, Position> = { left: Position.Left, right: Position.Right, top: Position.Top, bottom: Position.Bottom };
 

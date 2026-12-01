@@ -432,6 +432,17 @@ terms in `GLOSSARY.md`.
   each plot's Vega view in `window.__vega` for such checks.
 - **Sample:** `samples/exploration.stb` (Titanic passengers).
 
+## Phase 5: number tiles and text cards (2026-12-01)
+
+- **Number tiles** (calc value menu, Show as number tile) are cards of kind `tile` that
+  point at a calc value and carry their own Number format; they need no computing (the
+  value comes with the calc card's meta) and go with their calc card when it is deleted.
+- **Text cards** hold Markdown, rendered with `marked`. A board file may come from someone
+  else, so raw HTML is shown as text and links and images may only point at web or mail
+  addresses (`markdown.ts`, tested). Double-click to edit; clicking elsewhere saves,
+  Escape discards. Their text is copied into the exported script as comments.
+- **Sample:** the exploration board has a calc card with two tiles and a notes card.
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.

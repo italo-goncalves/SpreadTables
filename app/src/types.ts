@@ -150,7 +150,21 @@ export interface CalcMeta extends CardBase {
   values: CalcValue[];
 }
 
-export type CardMeta = TableMeta | PlotMeta | CalcMeta;
+/** A calc value shown as a large number. */
+export interface TileMeta extends CardBase {
+  kind: "tile";
+  calc: string | null;
+  value: string | null;
+  fmt: NumberFormat;
+}
+
+/** Notes on the board, in Markdown. */
+export interface TextMeta extends CardBase {
+  kind: "text";
+  text: string;
+}
+
+export type CardMeta = TableMeta | PlotMeta | CalcMeta | TileMeta | TextMeta;
 
 export interface EdgeMeta {
   from: string;

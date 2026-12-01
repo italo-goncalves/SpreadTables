@@ -247,7 +247,45 @@ class CalcCard(Card):
         raise CommandError("That value no longer exists.")
 
 
-CARD_TYPES = {"table": TableCard, "plot": PlotCard, "calc": CalcCard}
+class TileCard(Card):
+    """A calc value shown as a large number (SPEC 17.5)."""
+    kind = "tile"
+
+    def __init__(self, cid: str, name: str, **kw):
+        super().__init__(cid, name, **kw)
+        self.calc: str | None = None
+        self.value: str | None = None
+        self.fmt: dict = {}
+
+    def state(self) -> dict:
+        st = super().state()
+        st.update(calc=self.calc, value=self.value, fmt=dict(self.fmt))
+        return st
+
+    def load(self, st: dict) -> None:
+        super().load(st)
+        self.calc, self.value, self.fmt = st.get("calc"), st.get("value"), dict(st.get("fmt") or {})
+
+
+class TextCard(Card):
+    """Formatted notes on the board (SPEC 17.5)."""
+    kind = "text"
+
+    def __init__(self, cid: str, name: str, **kw):
+        super().__init__(cid, name, **kw)
+        self.text = ""
+
+    def state(self) -> dict:
+        st = super().state()
+        st.update(text=self.text)
+        return st
+
+    def load(self, st: dict) -> None:
+        super().load(st)
+        self.text = st.get("text", "")
+
+
+CARD_TYPES = {"table": TableCard, "plot": PlotCard, "calc": CalcCard, "tile": TileCard, "text": TextCard}
 
 
 # =============================================================================
@@ -422,10 +460,12 @@ class Board:
                     out.append({"from": i, "to": c.id, "label": op.replace("_", " "), "kind": "recipe"})
             elif isinstance(c, PlotCard) and c.input:
                 out.append({"from": c.input, "to": c.id, "label": c.spec.get("mark", "plot"), "kind": "plot"})
+            elif isinstance(c, TileCard) and c.calc in self.cards:
+                out.append({"from": c.calc, "to": c.id, "label": "tile", "kind": "plot"})
             ex = set()
             if isinstance(c, TableCard) and c.derived:
                 ex = set(c.origin["recipe"]["inputs"])
-            if not isinstance(c, PlotCard):
+            if not isinstance(c, (PlotCard, TileCard, TextCard)):
                 for d in c.deps() - ex:
                     out.append({"from": d, "to": c.id, "label": "formula", "kind": "formula"})
         return out
@@ -1019,6 +1059,9 @@ class Board:
             if isinstance(self.cards[d], PlotCard) and self.cards[d].input == card:
                 self.touch(d)
                 del self.cards[d]
+        for d in [x.id for x in self.cards.values() if isinstance(x, TileCard) and x.calc == card]:
+            self.touch(d)   # a calc card's number tiles go with it
+            del self.cards[d]
         self.touch(card)
         del self.cards[card]
         self.dirty.discard(card)
@@ -2580,6 +2623,47 @@ class Board:
         c.fmt_cache = {}
         return {}
 
+    # -- number tiles and text cards (SPEC 17.5)
+
+    def cmd_pin_value(self, card: str, value: str, x=None, y=None) -> dict:
+        """Show a calc value on the board as a large number."""
+        c = self._calc(card)
+        v = c.value(value)
+        cid = self.new_id()
+        name = N.unique(f"{v['name']} tile", self.board_names())
+        t = TileCard(cid, name, x=x if x is not None else c.x + c.w + 60, y=y if y is not None else c.y, w=240, h=140)
+        t.calc, t.value = card, value
+        self.touch(cid)
+        self.cards[cid] = t
+        return {"card": cid}
+
+    def cmd_set_tile_format(self, card: str, fmt: dict | None) -> dict:
+        t = self.card(card)
+        if not isinstance(t, TileCard):
+            raise CommandError("That is not a number tile.")
+        self.touch(card)
+        t.fmt = {k: v for k, v in (fmt or {}).items() if k in ("decimals", "percent", "thousands", "sci", "unit")}
+        return {}
+
+    def cmd_new_text_card(self, text: str = "", name: str = "", x=None, y=None) -> dict:
+        cid = self.new_id()
+        name = N.unique(N.validate(name, what="card name") if name else "notes", self.board_names())
+        if x is None or y is None:
+            x, y = self._place(None, 360, 220)
+        t = TextCard(cid, name, x=x, y=y, w=360, h=220)
+        t.text = text
+        self.touch(cid)
+        self.cards[cid] = t
+        return {"card": cid}
+
+    def cmd_edit_text(self, card: str, text: str) -> dict:
+        t = self.card(card)
+        if not isinstance(t, TextCard):
+            raise CommandError("That is not a text card.")
+        self.touch(card)
+        t.text = str(text)
+        return {}
+
     # -- plots
 
     def cmd_new_plot(self, card: str, spec: dict | None = None, name: str | None = None) -> dict:
@@ -2685,6 +2769,10 @@ class Board:
                 d.update(input=c.input, spec=c.spec)
             elif isinstance(c, CalcCard):
                 d.update(values=[{k: v.get(k) for k in ("id", "name", "text", "value", "error")} for v in c.values])
+            elif isinstance(c, TileCard):
+                d.update(calc=c.calc, value=c.value, fmt=c.fmt)
+            elif isinstance(c, TextCard):
+                d.update(text=c.text)
             out.append(d)
         return {"cards": out, "edges": edges, "functions": self.functions_meta(),
                 "solvers": list(copy.deepcopy(list(self.solvers.values()))),

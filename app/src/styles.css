@@ -476,3 +476,19 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .clean-step.off { opacity: 0.55; }
 .clean-step-head { display: flex; align-items: center; gap: 6px; }
 .clean-step-head .btn.icon { width: 22px; height: 22px; }
+
+/* number tiles and text cards */
+.tile-body { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 8px; text-align: center; }
+.tile-number { font-size: 34px; font-weight: 650; letter-spacing: -0.5px; color: var(--st-text); font-variant-numeric: tabular-nums; line-height: 1.1; word-break: break-all; }
+.tile-number.err { color: var(--st-danger); font-size: 18px; }
+.tile-name { color: var(--st-muted); font-size: 12px; }
+.text-body { height: 100%; overflow: auto; padding: 8px 12px; cursor: text; }
+.text-edit { width: 100%; height: 100%; resize: none; border: 0; outline: none; padding: 8px 12px; background: var(--st-surface); color: var(--st-text); font: 13px/1.5 "JetBrains Mono", ui-monospace, monospace; }
+.md { font-size: 13px; line-height: 1.5; }
+.md h1, .md h2, .md h3 { margin: 6px 0 4px; font-size: 15px; }
+.md h1 { font-size: 17px; }
+.md p, .md ul, .md ol { margin: 4px 0; }
+.md ul, .md ol { padding-left: 20px; }
+.md code { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; background: var(--st-surface-2); padding: 0 3px; border-radius: 3px; }
+.md a { color: var(--st-green); }
+.md img { max-width: 100%; }
