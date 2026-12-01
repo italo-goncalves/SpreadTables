@@ -128,6 +128,13 @@ export function tableMenu(c: TableMeta): MenuItem[] {
     { label: "Transpose…", onClick: () => reshape("transpose", c.id) },
     { label: "Remove duplicates…", onClick: () => reshape("dedupe", c.id) },
     { label: "Remove near-duplicate rows…", onClick: () => useStore.setState({ dialog: { kind: "neardup", card: c.id } }) },
+    { label: "Bootstrap resample…", onClick: () => useStore.setState({ dialog: { kind: "sample", source: c.id } }) },
+    ...(c.sample
+      ? ([
+          { label: "Redraw", hint: "new seed", onClick: () => cmd("redraw", { card: c.id }) },
+          { label: "Edit Sample table…", onClick: () => useStore.setState({ dialog: { kind: "sample", card: c.id } }) },
+        ] as MenuItem[])
+      : []),
     ...(c.columns.some((x) => x.rule)
       ? ([{ label: "Rows breaking validation rules", onClick: () => cmd("clean_rows", { card: c.id, what: "invalid", keep: "bad" }) }] as MenuItem[])
       : []),
@@ -182,6 +189,11 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
             </Chip>
           )}
           {c.frozen && <Chip cls="muted">frozen</Chip>}
+          {c.sample && (
+            <Chip cls="flow" title={`Random draws, seed ${c.sample.seed}. Click to draw again with a new seed.`} onClick={() => cmd("redraw", { card: c.id })}>
+              ⟳ redraw
+            </Chip>
+          )}
           {c.view.linked && (
             <Chip cls="flow" title={`Filtered by a selection in ${c.view.linked.name}. Click to clear it.`} onClick={() => cmd("linked_filter", { plot: c.view.linked!.plot, select: null })}>
               linked: {c.view.linked.name} ×

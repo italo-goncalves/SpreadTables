@@ -443,6 +443,27 @@ terms in `GLOSSARY.md`.
   Escape discards. Their text is copied into the exported script as comments.
 - **Sample:** the exploration board has a calc card with two tiles and a notes card.
 
+## Phase 6: distributions and Sample tables (2026-12-01)
+
+- **Families** are one table (`formula.FAMILIES`, 17 of them) that writes each family's draw
+  function and its `PDF_`, `CDF_` and `QUANTILE_` functions, and their help. All map to
+  `scipy.stats` in one helper (`frozen`), so the board and exported scripts agree. Every
+  family's draws were checked against its mean. 137 functions are documented now.
+- **Draws exist only in Sample tables** (ADR 0002): a draw function anywhere else is an
+  error that says so. A Sample table (derived, op `sample`) has a seed; its columns run in
+  order on one `numpy` generator, and the exported script runs the same lines with the
+  same seed, so it draws the same numbers (tested).
+- **Bootstrap:** made from a table, a Sample table resamples its rows: plain, stratified
+  (each group keeps its size) or moving blocks. Columns can then add draws to each row.
+- **Rank correlation** (Iman–Conover) is applied as soon as every correlated column
+  exists, so columns computed after them (a sum of two correlated draws) use the
+  reordered values; columns computed before them would not.
+- **Fixed on the way:** the lineage helper crashed on a Sample table's recipe and took the
+  kernel down with it; it now skips recipes whose columns are not ids, and a failure
+  while sending the board is reported instead of ending the kernel.
+- **Sample:** `samples/simulation.stb` (Old Faithful): a resample, correlated draws, a
+  histogram.
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.

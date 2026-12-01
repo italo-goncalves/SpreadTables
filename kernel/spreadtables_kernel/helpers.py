@@ -238,9 +238,131 @@ def bin_start(s, width=None, period=None):
     return np.floor(s / width) * width
 
 
+def frozen(family, *p):
+    """A scipy.stats distribution from SpreadTables' parameters (see docs/functions.md)."""
+    import numpy as np
+    from scipy import stats
+    if family == "normal":
+        return stats.norm(loc=p[0], scale=p[1])
+    if family == "lognormal":            # mean and standard deviation of the logarithm
+        return stats.lognorm(s=p[1], scale=np.exp(p[0]))
+    if family == "uniform":
+        return stats.uniform(loc=p[0], scale=np.subtract(p[1], p[0]))
+    if family == "triangular":           # low, mode, high
+        width = np.subtract(p[2], p[0])
+        return stats.triang(c=np.divide(np.subtract(p[1], p[0]), width), loc=p[0], scale=width)
+    if family == "pert":                 # low, mode, high
+        width = np.subtract(p[2], p[0])
+        a = 1 + 4 * np.divide(np.subtract(p[1], p[0]), width)
+        b = 1 + 4 * np.divide(np.subtract(p[2], p[1]), width)
+        return stats.beta(a, b, loc=p[0], scale=width)
+    if family == "truncnormal":          # mean, sd, low, high
+        return stats.truncnorm(np.divide(np.subtract(p[2], p[0]), p[1]), np.divide(np.subtract(p[3], p[0]), p[1]),
+                               loc=p[0], scale=p[1])
+    if family == "beta":
+        return stats.beta(p[0], p[1])
+    if family == "gamma":                # shape, scale
+        return stats.gamma(p[0], scale=p[1])
+    if family == "exponential":          # rate
+        return stats.expon(scale=np.divide(1.0, p[0]))
+    if family == "weibull":              # shape, scale
+        return stats.weibull_min(p[0], scale=p[1])
+    if family == "student_t":
+        return stats.t(p[0])
+    if family == "chisq":
+        return stats.chi2(p[0])
+    if family == "poisson":
+        return stats.poisson(p[0])
+    if family == "binomial":             # trials, probability
+        return stats.binom(p[0], p[1])
+    if family == "negbinomial":          # successes wanted, probability: failures before them
+        return stats.nbinom(p[0], p[1])
+    if family == "geometric":            # trials up to and including the first success
+        return stats.geom(p[0])
+    if family == "bernoulli":
+        return stats.bernoulli(p[0])
+    raise ValueError(f"Unknown distribution {family}.")
+
+
+def _like(x, values):
+    """scipy's result shaped like x: a column keeps x's rows, a single value stays one."""
+    if isinstance(x, pd.Series):
+        return pd.Series(values, index=x.index)
+    return values.item() if hasattr(values, "item") and np.ndim(values) == 0 else values
+
+
+def dist_pdf(family, x, *p):
+    """Density (probability, for counts) of x."""
+    d = frozen(family, *p)
+    v = np.asarray(x, dtype="float64")
+    return _like(x, d.pmf(v) if hasattr(d.dist, "pmf") else d.pdf(v))
+
+
+def dist_cdf(family, x, *p):
+    """Probability of a value at most x."""
+    return _like(x, frozen(family, *p).cdf(np.asarray(x, dtype="float64")))
+
+
+def dist_quantile(family, q, *p):
+    """The value below which a fraction q of the distribution lies."""
+    return _like(q, frozen(family, *p).ppf(np.asarray(q, dtype="float64")))
+
+
+def draw(rng, family, n, *p):
+    """n random draws (a Sample table's column), from the board's seeded generator."""
+    return frozen(family, *[np.asarray(x) if isinstance(x, pd.Series) else x for x in p]).rvs(size=n, random_state=rng)
+
+
+def draw_choice(rng, n, values, weights=None):
+    """n draws among values, with weights (normalised) or equally likely."""
+    values = np.asarray(values, dtype=object)
+    if weights is not None:
+        w = np.asarray(weights, dtype="float64")
+        weights = w / w.sum()
+    return rng.choice(values, size=n, p=weights)
+
+
+def resample_rows(df, n, rng, by=None, block=None):
+    """Rows drawn with replacement (a bootstrap resample): n of them; with `by`, each group
+    keeps its size and draws only its own rows; with `block`, runs of `block` consecutive
+    rows (a moving-block bootstrap, for ordered data)."""
+    if by is not None:
+        parts = [g.iloc[rng.integers(0, len(g), size=len(g))] for _, g in df.groupby(by, dropna=False, sort=False)]
+        return pd.concat(parts).reset_index(drop=True)
+    if block:
+        block = max(1, min(int(block), len(df)))
+        starts = rng.integers(0, len(df) - block + 1, size=-(-n // block))
+        pos = np.concatenate([np.arange(s, s + block) for s in starts])[:n]
+        return df.iloc[pos].reset_index(drop=True)
+    return df.iloc[rng.integers(0, len(df), size=n)].reset_index(drop=True)
+
+
+def iman_conover(df, cols, corr, rng):
+    """Reorder these columns so their rank correlation is close to `corr`, each keeping its own
+    values (Iman and Conover, 1982)."""
+    from scipy import stats
+    n, k = len(df), len(cols)
+    c = np.asarray(corr, dtype="float64")
+    scores = stats.norm.ppf(np.arange(1, n + 1) / (n + 1))
+    m = np.column_stack([rng.permutation(scores) for _ in range(k)])
+    e = np.corrcoef(m, rowvar=False)
+    t = m @ np.linalg.inv(np.linalg.cholesky(e)).T @ np.linalg.cholesky(c).T
+    out = df.copy()
+    for j, col in enumerate(cols):
+        ranks = stats.rankdata(t[:, j], method="ordinal").astype(int) - 1
+        out[col] = np.sort(df[col].to_numpy())[ranks]
+    return out
+
+
 HELPERS = {"flat_columns": flat_columns, "summary": summary, "to_bool": to_bool, "single_value": single_value,
            "is_true": is_true, "tidy": tidy, "scan": scan, "cell": cell, "unaccent": unaccent, "re_sub": re_sub, "number": number,
            "lump": lump, "lump_min": lump_min, "near_duplicates": near_duplicates, "breaks_rules": breaks_rules,
-           "nice_width": nice_width, "bin_start": bin_start}
+           "nice_width": nice_width, "bin_start": bin_start, "frozen": frozen, "_like": _like, "dist_pdf": dist_pdf,
+           "dist_cdf": dist_cdf, "dist_quantile": dist_quantile, "draw": draw, "draw_choice": draw_choice,
+           "resample_rows": resample_rows, "iman_conover": iman_conover}
+
+# helpers that call other helpers: the exported script copies those too
+NEEDS = {"scan": {"tidy"}, "dist_pdf": {"frozen", "_like"}, "dist_cdf": {"frozen", "_like"},
+         "dist_quantile": {"frozen", "_like"}, "draw": {"frozen"}}
 
 _ = np  # keep numpy imported for helpers that may need it

@@ -141,7 +141,30 @@ def exploration() -> None:
     save(b, "exploration.stb")
 
 
-BOARDS = {"penguins": penguins, "cleaning": cleaning, "exploration": exploration}
+def simulation() -> None:
+    """Phases 6–8 on Old Faithful: draws, a bootstrap resample, a Simulation, fitted distributions."""
+    b = Board()
+    f = imp(b, "faithful.csv", 40, 40)
+    c = lambda n: col(b, f, n)  # noqa: E731
+    # phase 6: a bootstrap resample, and draws with a rank correlation
+    r = b.command("new_sample_table", {"source": f, "n": 0, "seed": 20261201, "name": "faithful resample"})["card"]
+    s = b.command("new_sample_table", {"n": 2000, "seed": 7, "name": "draws", "columns": [
+        {"name": "duration", "text": "=TRIANGULAR(1.5, 4.5, 5.2)"},
+        {"name": "wait", "text": "=NORMAL(MEAN(faithful[waiting]), STD(faithful[waiting]))"},
+        {"name": "next eruption", "text": "=[wait] + [duration]"}]})["card"]
+    b.command("edit_sample", {"card": s, "corr": {"cols": ["duration", "wait"], "matrix": [[1, 0.9], [0.9, 1]]}})
+    b.recompute()
+    b.command("new_plot", {"card": r, "name": "resampled waits", "spec": {"mark": "histogram", "x": col(b, r, "waiting"),
+                                                                         "bins": 25}})
+    b.recompute()
+    names = {cc.name: cc for cc in b.cards.values()}
+    for name, x, y in (("faithful", 40, 40), ("faithful resample", 680, 40), ("draws", 680, 480),
+                       ("resampled waits", 1320, 40)):
+        names[name].x, names[name].y = x, y
+    save(b, "simulation.stb")
+
+
+BOARDS = {"penguins": penguins, "cleaning": cleaning, "exploration": exploration, "simulation": simulation}
 
 if __name__ == "__main__":
     # make_samples.py [board ...]: only those boards (default: all)

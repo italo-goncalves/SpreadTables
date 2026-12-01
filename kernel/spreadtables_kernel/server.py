@@ -148,11 +148,17 @@ class Kernel:
                 if frame is None:
                     return
                 changed |= self.handle(frame)
-            if self.board.dirty:
-                self.board.recompute()
-                changed = True
-            if changed:
-                self.emit("board", self.board_meta())
+            # a fault in recomputing or describing the board must not end the kernel: the
+            # boards (and unsaved work) live in this process
+            try:
+                if self.board.dirty:
+                    self.board.recompute()
+                    changed = True
+                if changed:
+                    self.emit("board", self.board_meta())
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
+                self.emit("error", {"message": f"Internal error while updating the board: {type(e).__name__}: {e}"})
 
     def handle(self, item) -> bool:
         """`item` is a frame, or (reply function, frame) when several clients share the kernel:

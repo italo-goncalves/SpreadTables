@@ -15,6 +15,7 @@ import pandas as pd
 
 from . import calctable as CT
 from . import cleaning as CL
+from . import sampling as SA
 from . import edits as E
 from . import formula as F
 from . import names as N
@@ -154,7 +155,7 @@ class TableCard(Card):
                 d |= F.references(r["ast"])[1]
         if self.derived and self.origin["recipe"].get("rows", {}).get("ast"):
             d |= F.references(self.origin["recipe"]["rows"]["ast"])[1]
-        for st in self.clean_steps():
+        for st in self.clean_steps() + self.sample_columns():
             if st.get("ast"):
                 d |= F.references(st["ast"])[1]
         for ov in self.overrides():
@@ -162,6 +163,12 @@ class TableCard(Card):
                 d |= F.references(ov["ast"])[1]
         d.discard(self.id)
         return d
+
+    def sample_columns(self) -> list[dict]:
+        """The columns of a Sample table (empty for any other table)."""
+        if self.derived and self.origin["recipe"].get("op") == "sample":
+            return self.origin["recipe"].setdefault("columns", [])
+        return []
 
     def clean_steps(self) -> list[dict]:
         """The steps of a Cleaned table (empty for any other table)."""
@@ -559,7 +566,7 @@ class Board:
                 rows = c.origin["recipe"].get("rows")
                 if rows and rows.get("ast"):
                     d |= {x for x in self._ast_deps(rows["ast"], None) if x[1] != cid}
-                for st in c.clean_steps():
+                for st in c.clean_steps() + c.sample_columns():
                     d |= {x for x in self._ast_deps(st.get("ast"), None) if x[1] != cid}
                 return d
             return set()
@@ -738,6 +745,13 @@ class Board:
 
                 def colname(card_id, col_id):
                     return self.cards[card_id].cols.name(col_id)
+                if recipe["op"] == "sample":
+                    try:
+                        out, code, used, reports = SA.run(self, recipe, inputs)
+                    except SA.SampleError as e:
+                        raise CommandError(str(e)) from None
+                    recipe = {**recipe, "_clean": (out, code, used)}
+                    c.sample_report = reports
                 if recipe["op"] == "clean":
                     src = self.cards[recipe["inputs"][0]]
                     out, code, used, reports = CL.run(self, src, recipe.get("steps", []), src.df)
@@ -2623,6 +2637,121 @@ class Board:
         c.fmt_cache = {}
         return {}
 
+    # -- Sample tables (SPEC 17.6, docs/adr/0002)
+
+    def _sample_columns(self, columns: list[dict], start: list[str]) -> list[dict]:
+        """Columns with their formulas parsed in order (each may use the ones before it)."""
+        out: list[dict] = []
+        names = list(start)
+        for col in columns:
+            name = N.validate(col.get("name", ""), names, what="column name")
+            text = str(col.get("text", "")).strip()
+            if not text.lstrip("=").strip():
+                raise CommandError(f"Column {N.quote_column(name)} needs a formula, such as =NORMAL(0, 1).")
+            ast = CL.parse_step(self, text, names, None)
+            out.append({"name": name, "text": text, "ast": ast})
+            names.append(name)
+        return out
+
+    def _check_sample(self, n: int, resample: dict | None, source: str | None) -> dict | None:
+        if not 1 <= int(n) <= SA.MAX_ROWS:
+            raise CommandError(f"A Sample table has from 1 to {SA.MAX_ROWS:,} rows.")
+        if resample is None:
+            return None
+        mode = resample.get("mode", "plain")
+        if mode not in ("plain", "strata", "block"):
+            raise CommandError(f"Unknown resampling {mode}.")
+        out = {"mode": mode}
+        if mode == "strata":
+            src = self.table(source)
+            by = resample.get("by")
+            if by in src.cols.ids():
+                by = src.cols.name(by)
+            if by not in src.cols.names():
+                raise CommandError("Choose the column whose groups each keep their size.")
+            out["by"] = by
+        if mode == "block":
+            out["block"] = max(1, int(resample.get("block") or 10))
+        return out
+
+    def cmd_new_sample_table(self, n: int = 1000, columns: list[dict] | None = None, source: str | None = None,
+                             resample: dict | None = None, seed: int | None = None, name: str | None = None,
+                             x=None, y=None) -> dict:
+        """A table of random draws: N rows, or a bootstrap resample of `source` (resample:
+        {"mode": "plain" | "strata" | "block", "by": column, "block": rows}), plus columns
+        whose formulas may draw (NORMAL, CHOICE, RESAMPLE…)."""
+        if source is not None:
+            src = self.table(source)
+            resample = resample or {"mode": "plain"}
+            start = list(src.cols.names())
+            n = n if n else len(src.df)
+        else:
+            resample, start = None, []
+        rs = self._check_sample(n, resample, source)
+        cols = self._sample_columns(columns or [], start)
+        if source is None and not cols:
+            raise CommandError("Give the Sample table at least one column, such as x =NORMAL(0, 1).")
+        recipe = {"op": "sample", "inputs": [source] if source else [], "n": int(n),
+                  "seed": int(seed) if seed is not None else int(np.random.default_rng().integers(1, 2**31 - 1)),
+                  "columns": cols, "resample": rs, "corr": None}
+        nm = name or (f"{self.cards[source].name} resample" if source else "sample")
+        c = self.add_table(None, nm, origin={"type": "derived", "recipe": recipe}, near=source, x=x, y=y)
+        self._check_loops()
+        self.recompute(only_upto=c.id)
+        if c.error:
+            raise CommandError(c.error)
+        return {"card": c.id}
+
+    def _sample_table(self, card: str) -> TableCard:
+        c = self.card(card)
+        if not (isinstance(c, TableCard) and c.derived and c.origin["recipe"].get("op") == "sample"):
+            raise CommandError("That is not a Sample table.")
+        return c
+
+    def cmd_edit_sample(self, card: str, n: int | None = None, columns: list[dict] | None = None,
+                        resample: dict | None = None, corr: dict | None = None, seed: int | None = None,
+                        no_corr: bool = False) -> dict:
+        """Change a Sample table: rows, columns, resampling, seed, rank correlation
+        (corr: {"cols": [column names], "matrix": [[…]]}; no_corr: remove it)."""
+        c = self._sample_table(card)
+        r = c.origin["recipe"]
+        self.touch(card)
+        src = self.cards.get(r["inputs"][0]) if r["inputs"] else None
+        if n is not None:
+            self._check_sample(n, None, None)
+            r["n"] = int(n)
+        if resample is not None and src is not None:
+            r["resample"] = self._check_sample(r["n"], resample, src.id)
+        if seed is not None:
+            r["seed"] = int(seed)
+        if columns is not None:
+            r["columns"] = self._sample_columns(columns, list(src.cols.names()) if src else [])
+        if no_corr:
+            r["corr"] = None
+        elif corr is not None:
+            names = [x["name"] for x in r["columns"]] + (list(src.cols.names()) if src else [])
+            missing = [x for x in corr.get("cols", []) if x not in names]
+            if missing:
+                raise CommandError(f"No column {', '.join(N.quote_column(x) for x in missing)} in this table.")
+            try:
+                SA.check_corr(corr["cols"], corr["matrix"])
+            except SA.SampleError as e:
+                raise CommandError(str(e)) from None
+            r["corr"] = {"cols": list(corr["cols"]), "matrix": [[float(v) for v in row] for row in corr["matrix"]]}
+        c.edited = None
+        self._check_loops()
+        self.mark_dirty(card)
+        self.recompute(only_upto=card)
+        if c.error:
+            raise CommandError(c.error)
+        return {}
+
+    def cmd_redraw(self, card: str) -> dict:
+        """Draw a Sample table again with a new seed."""
+        self._sample_table(card)
+        seed = int(np.random.default_rng().integers(1, 2**31 - 1))
+        return {**self.cmd_edit_sample(card, seed=seed), "seed": seed}
+
     # -- number tiles and text cards (SPEC 17.5)
 
     def cmd_pin_value(self, card: str, value: str, x=None, y=None) -> dict:
@@ -2741,6 +2870,14 @@ class Board:
                                      "width": c.view.get("widths", {}).get(i)})
                 if c.calc:
                     d["calc"] = self.calc_meta(c)
+                if c.derived and c.origin["recipe"].get("op") == "sample":
+                    r = c.origin["recipe"]
+                    reports = getattr(c, "sample_report", [])
+                    d["sample"] = {"n": r.get("n"), "seed": r.get("seed"), "resample": r.get("resample"),
+                                   "corr": r.get("corr"),
+                                   "columns": [{"name": col["name"], "text": col["text"],
+                                                "error": (reports[i] if i < len(reports) else {}).get("error")}
+                                               for i, col in enumerate(r.get("columns", []))]}
                 if c.clean_steps() or (c.derived and c.origin["recipe"].get("op") == "clean"):
                     reports = getattr(c, "clean_report", [])
                     d["clean"] = [{**{k: v for k, v in st.items() if k != "ast"},

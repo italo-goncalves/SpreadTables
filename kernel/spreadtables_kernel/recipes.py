@@ -210,8 +210,9 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
             asc = [bool(a) for _, a in sort]
             out = out.sort_values(by, ascending=asc, kind="stable", na_position="last")
             code.append(f"out = out.sort_values({by!r}, ascending={asc!r}, kind='stable', na_position='last')")
-    elif op == "clean":
-        # a Cleaned table: run by the board (its steps are formulas), see cleaning.py
+    elif op in ("clean", "sample"):
+        # a Cleaned or Sample table: run by the board (their steps are formulas), see
+        # cleaning.py and sampling.py
         out, code, used = r["_clean"]
         helpers_used |= used
     elif op == "summary":
@@ -238,8 +239,10 @@ def input_columns_used(r: dict) -> dict[str, set[str]]:
     used: dict[str, set[str]] = {c: set() for c in ins}
     op = r["op"]
     first = used[ins[0]] if ins else set()
+    if op in ("sample", "clean"):
+        return used   # their formulas name columns by name; nothing to highlight by id
     for k in ("index", "columns", "values", "id_vars", "value_vars", "keys", "subset"):
-        first.update(r.get(k, []))
+        first.update(x for x in r.get(k, []) if isinstance(x, str))
     for a in r.get("aggs", []):
         first.add(a["col"])
     if r.get("header"):
