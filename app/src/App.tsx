@@ -7,7 +7,8 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Inspector } from "./components/Inspector";
 import { Dialogs } from "./dialogs/Dialogs";
 import { isTauri } from "./kernel/client";
-import { redo, undo, useStore } from "./store";
+import { card, redo, undo, useStore } from "./store";
+import { openFind } from "./components/FindBar";
 
 function isTyping(e: KeyboardEvent) {
   const t = e.target as HTMLElement | null;
@@ -46,6 +47,15 @@ export default function App() {
       if (mod && (k === "=" || k === "+" || k === "-" || k === "_" || k === "0")) {
         e.preventDefault();
         window.dispatchEvent(new CustomEvent("st-zoom", { detail: k === "0" ? "reset" : k === "-" || k === "_" ? "out" : "in" }));
+        return;
+      }
+      if (mod && k === "f") {
+        // Find in the selected table (the grid handles Ctrl+F itself when it has the focus)
+        const sel = useStore.getState().selected;
+        if (sel && card(sel)?.kind === "table" && !useStore.getState().dialog) {
+          e.preventDefault();
+          openFind(sel);
+        }
         return;
       }
       if (mod && k === ",") {

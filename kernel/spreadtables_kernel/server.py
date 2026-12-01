@@ -224,6 +224,17 @@ class Kernel:
     def m_unique_values(self, card: str, col: str, limit: int = 500):
         return analysis.unique_values(self.board, card, col, limit)
 
+    def m_find(self, card: str, q: str, regex: bool = False, cols: list[str] | None = None, digits: int = 6,
+               r0: int = 0, r1: int | None = None):
+        return analysis.find(self.board, card, q, regex, cols, digits, r0, r1)
+
+    def m_find_step(self, card: str, q: str, regex: bool = False, cols: list[str] | None = None, digits: int = 6,
+                    row: int = -1, col: str | None = None, backward: bool = False):
+        return analysis.find_step(self.board, card, q, regex, cols, digits, row, col, backward)
+
+    def m_find_hidden(self, card: str, q: str, regex: bool = False, cols: list[str] | None = None, digits: int = 6):
+        return analysis.find_hidden(self.board, card, q, regex, cols, digits)
+
     def m_plot_data(self, card: str):
         return plots.plot_data(self.board, card)
 

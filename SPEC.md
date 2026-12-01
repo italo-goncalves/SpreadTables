@@ -216,7 +216,7 @@ Initial command set:
 |---|---|
 | Board | `import_file`, `new_table`, `duplicate_card`, `delete_card`, `rename_card`, `move_card`, `resize_card`, `detach`, `freeze`, `unfreeze` |
 | Cells and structure | `edit_cell`, `paste_block`, `fill_down`, `insert_rows`, `delete_rows`, `insert_column`, `delete_columns`, `rename_column`, `retype_column`, `reorder_columns` |
-| View | `sort`, `clear_sort`, `filter`, `clear_filter`, `apply_view_as_table` |
+| View | `sort`, `clear_sort`, `filter`, `filter_from_cells`, `row_filter`, `clear_filter`, `apply_view_as_table` |
 | Reshape | `pivot`, `melt`, `group_by`, `join`, `concat`, `transpose`, `dedupe` |
 | Formulas | `add_formula_column`, `edit_formula_column`, `new_calc_card`, `add_calc_value`, `edit_calc_value`, `rename_calc_value` |
 | History | `revert_edit`, `show_changes` |
@@ -406,9 +406,16 @@ an aggregate such as `FIRST` or `SUM`. (Earlier, any such use was refused.)
 
 ## 8. Table card features (first slice)
 
-- **Sort:** click a header to sort; Shift+click adds a secondary key.
+- **Sort:** click a header's sort toggle (the arrow left of its menu) to sort; Shift+click
+  adds a secondary key.
 - **Filter:** a popover for each column: pick values (with counts) for categorical
   columns, a range with a histogram for numeric columns, contains/regex for text.
+  Right-clicking cells filters by their values: only these, exclude these, at least / at
+  most this (numbers and dates). A **row filter** is a formula true or false per row (it
+  can combine columns, use `or` and aggregates); a row is shown when it passes every filter.
+- **Find** (`Ctrl+F`): steps through cells whose displayed text matches (substring or
+  regex, case-insensitive) among the shown rows, in all columns or the selected one,
+  without hiding rows.
 - **Editing:** type over a cell; paste rectangular blocks from the clipboard
   (TSV); fill down; insert and delete rows and columns; rename and change a column's type.
 - **Summary statistics:** a collapsible strip under the headers with type, missing count

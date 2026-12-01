@@ -6,6 +6,7 @@ import { cmd, toast, useStore } from "../store";
 import type { CalcMeta, FuncMeta, FuncParam, ParamKind, SolverConstraint, SolverResult, SolverSetup, SolverVar } from "../types";
 import { I } from "../components/icons";
 import { Dialog } from "./Dialogs";
+import { forget, recall, remember, useRemembered } from "../remember";
 
 const close = () => useStore.setState({ dialog: null });
 
@@ -21,8 +22,8 @@ const COL_KINDS: [string, string][] = [
 
 export function NewTableDialog() {
   const [name, setName] = useState("table");
-  const [rows, setRows] = useState(10);
-  const [cols, setCols] = useState<{ name: string; kind: string }[]>([
+  const [rows, setRows] = useRemembered("newtable.rows", 10);
+  const [cols, setCols] = useRemembered<{ name: string; kind: string }[]>("newtable.cols", [
     { name: "A", kind: "float" },
     { name: "B", kind: "float" },
     { name: "C", kind: "float" },
@@ -128,6 +129,9 @@ interface Draft {
 
 const blankDraft = (): Draft => ({ id: null, name: "", doc: "", params: [{ name: "x", kind: "number" }], text: "=" });
 
+/** A new function: the one left unsaved earlier in this session, if any. */
+const newDraft = (): Draft => recall<Draft>("functions.new") ?? blankDraft();
+
 function draftOf(f: FuncMeta): Draft {
   return { id: f.id, name: f.name, doc: f.doc, params: f.params.map((p) => ({ ...p })), text: f.text };
 }
@@ -137,8 +141,11 @@ export function FunctionsDialog({ initial }: { initial: string | null }) {
   const fns = useMemo(() => board.functions ?? [], [board]);
   const [draft, setDraft] = useState<Draft>(() => {
     const f = fns.find((x) => x.id === initial) ?? (initial === null && fns.length ? fns[0] : undefined);
-    return f ? draftOf(f) : blankDraft();
+    return f ? draftOf(f) : newDraft();
   });
+  useEffect(() => {
+    if (draft.id === null) remember("functions.new", draft);
+  }, [draft]);
   const [ok, setOk] = useState(false);
   const [busy, setBusy] = useState(false);
   const saved = draft.id ? fns.find((f) => f.id === draft.id) : undefined;
@@ -151,7 +158,7 @@ export function FunctionsDialog({ initial }: { initial: string | null }) {
   const canSave = nameOk && !badParams && ok && dirty && !busy;
 
   const pick = (f: FuncMeta | null) => {
-    setDraft(f ? draftOf(f) : blankDraft());
+    setDraft(f ? draftOf(f) : newDraft());
   };
   const save = async () => {
     setBusy(true);
@@ -162,6 +169,7 @@ export function FunctionsDialog({ initial }: { initial: string | null }) {
     setBusy(false);
     if (r) {
       toast("ok", `${r.name} saved`);
+      if (!draft.id) forget("functions.new");
       const id = draft.id ?? (r as any).function;
       // pick up canonical text and variable ids once the board updates
       setTimeout(() => {
@@ -337,9 +345,17 @@ export function SolverDialog({ objective, solver }: { objective?: { card: string
     const s = solvers.find((x) => x.id === solver) ?? (objective ? solvers.find((x) => x.objective.card === objective.card && x.objective.value === objective.value) : undefined);
     if (s) return JSON.parse(JSON.stringify(s));
     if (!objective && solvers.length) return JSON.parse(JSON.stringify(solvers[0]));
+    const draft = recall<SolverSetup>("solver.new");
+    const ok = (o: { card: string; value: string }) => values.some((v) => v.card === o.card && v.id === o.value);
+    if (draft && ok(draft.objective) && (!objective || (draft.objective.card === objective.card && draft.objective.value === objective.value)))
+      return JSON.parse(JSON.stringify(draft));
     const first = values[0];
     return emptySetup(objective ?? (first ? { card: first.card, value: first.id } : undefined));
   });
+  useEffect(() => {
+    if (setup.id) forget("solver.new");
+    else remember("solver.new", setup);
+  }, [setup]);
   const [cands, setCands] = useState<Candidate[] | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);

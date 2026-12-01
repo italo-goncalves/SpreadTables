@@ -31,11 +31,13 @@ export interface FilterSpec {
   max?: number | null;
   q?: string;
   regex?: boolean;
+  exclude?: boolean; // values: keep every value except these
 }
 
 export interface ViewState {
   sort: [string, boolean][];
   filters: Record<string, FilterSpec>;
+  rows?: { text: string; error: string | null }; // the row filter
   formats: FormatRule[];
   widths: Record<string, number>;
 }

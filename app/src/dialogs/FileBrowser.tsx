@@ -2,6 +2,7 @@
 // build uses native dialogs). Navigation: sidebar places and recent files, back / forward /
 // up, clickable breadcrumbs, a typed path (Ctrl L), search, sorting and the keyboard.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useRemembered } from "../remember";
 import { recentFiles } from "../actions";
 import { kernel } from "../kernel/client";
 import { useStore } from "../store";
@@ -53,9 +54,9 @@ export function FileBrowser({ d }: { d: FilesDialogState }) {
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState(false);
   const [typed, setTyped] = useState("");
-  const [showAll, setShowAll] = useState(false);
-  const [hidden, setHidden] = useState(false);
-  const [sort, setSort] = useState<{ by: "name" | "size" | "mtime"; asc: boolean }>({ by: "name", asc: true });
+  const [showAll, setShowAll] = useRemembered("files.showAll", false);
+  const [hidden, setHidden] = useRemembered("files.hidden", false);
+  const [sort, setSort] = useRemembered<{ by: "name" | "size" | "mtime"; asc: boolean }>("files.sort", { by: "name", asc: true });
   const [name, setName] = useState(d.defaultName ?? "");
   const [confirmOverwrite, setConfirmOverwrite] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);

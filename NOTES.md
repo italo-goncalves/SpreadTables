@@ -66,10 +66,30 @@ spec, the spec is not yet updated; this file is the record.
 
 ## Interface
 
-- **Click a header** selects the column (inspector shows its statistics and type);
-  sorting is in the header menu (right-click or the ⋯ in the header) and the inspector.
-  The spec's "click to sort" was dropped because a click is also the natural way to
-  select a column.
+- **Click a header** selects the column (inspector shows its statistics and type).
+  Sorting has its own target: a toggle just left of the header's ⋯ (an arrow, faint on
+  hover), which cycles ascending → descending → off and replaces the sort; Shift adds the
+  column as the next key or flips it. It is also in the header menu and the inspector.
+- **Filtering from cells** (right-click) asks the kernel to read the cells' raw values, so
+  a rounded display never filters the wrong value. "Exclude" narrows an existing value
+  filter, otherwise it adds an "all except" value filter (`exclude: true`), which stays
+  short however many distinct values the column has.
+- **Row filter:** one formula per card, stored in the view with its AST (like formula
+  conditional formats) and re-rendered after column renames. A missing result counts as
+  false. When it fails or is not true/false it is kept, marked broken, and hides nothing.
+  *Current view as new table* evaluates it in the board (it needs the formula namespace)
+  and writes it into the recipe's code.
+- **Find** searches in the kernel, in row chunks of about 300,000 cells requested one by
+  one, so the bar shows progress and Stop just stops asking. Matches are kept as flat cell
+  numbers in view order and stepped with a binary search. The grid highlights matches on
+  screen itself, from the same displayed text. A plain query with a character a number,
+  bool or date column can never display skips formatting that column; 2M rows × 3 columns
+  took 3.8 s before that and 0.7 s after for a text query. Glide's own search (which only
+  sees loaded rows) is off.
+- **Dialog choices are remembered until the app closes** (`app/src/remember.ts`), never
+  saved: options per dialog kind, column choices per board and card (cleaned against the
+  table's current columns). Editing an existing recipe or formula starts from it instead.
+  Import remembers sheet and delimiter per file, since another file's delimiter is no guide.
 - **Column statistics** are drawn inside the header (sparkline histogram or top-value
   bars, unique and missing counts), toggled per card with the bars icon.
 - **Lineage highlighting** works both ways: hovering a plot series highlights its source

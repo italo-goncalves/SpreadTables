@@ -9,6 +9,7 @@ import { saveScript } from "../actions";
 import { FileBrowser } from "./FileBrowser";
 import { basename } from "../paths";
 import { FunctionsDialog, NewTableDialog, SolverDialog } from "./Tools";
+import { forget, keepCol, keepCols, recall, remember, useRemembered } from "../remember";
 
 export function Dialog({ title, children, foot, wide, onClose }: { title: ReactNode; children: ReactNode; foot?: ReactNode; wide?: boolean; onClose?: () => void }) {
   const close = onClose ?? (() => useStore.setState({ dialog: null }));
@@ -84,9 +85,13 @@ export function ImportDialog({ path }: { path: string }) {
       .call("inspect_file", { path })
       .then((r) => {
         setInfo(r);
-        setSheet(r.sheet ?? null);
-        setDelim(r.delimiter ?? null);
-        setName(r.format === "excel" && r.sheets?.length > 1 ? `${r.name} ${r.sheet}` : r.name);
+        // the detected values, unless a choice for this file is remembered (per file:
+        // another file's delimiter is no guide)
+        const mine = recall<{ sheet?: string; delim?: string }>(`import|${path}`) ?? {};
+        const sh = mine.sheet && r.sheets?.includes(mine.sheet) ? mine.sheet : r.sheet ?? null;
+        setSheet(sh);
+        setDelim(mine.delim ?? r.delimiter ?? null);
+        setName(r.format === "excel" && r.sheets?.length > 1 ? `${r.name} ${sh}` : r.name);
       })
       .catch((e) => {
         reportError(e);
@@ -143,6 +148,7 @@ export function ImportDialog({ path }: { path: string }) {
                     // keep the suggested card name in step with the sheet, unless the user typed one
                     if (name === `${info.name} ${sheet}` || name === info.name) setName(`${info.name} ${e.target.value}`);
                     setSheet(e.target.value);
+                    remember(`import|${path}`, { ...recall<object>(`import|${path}`), sheet: e.target.value });
                   }}
                 >
                   {info.sheets.map((s: string) => (
@@ -153,7 +159,10 @@ export function ImportDialog({ path }: { path: string }) {
             ) : (
               <div className="field">
                 <label>Delimiter · encoding {info.encoding}</label>
-                <select className="input" value={delim ?? ","} onChange={(e) => setDelim(e.target.value)}>
+                <select className="input" value={delim ?? ","} onChange={(e) => {
+                    setDelim(e.target.value);
+                    remember(`import|${path}`, { ...recall<object>(`import|${path}`), delim: e.target.value });
+                  }}>
                   <option value=",">Comma ,</option>
                   <option value=";">Semicolon ;</option>
                   <option value={"\t"}>Tab</option>
@@ -219,29 +228,49 @@ export function ReshapeDialog({ op, cardId, edit }: { op: string; cardId: string
   const existing = edit ? (board.cards.find((c) => c.id === edit) as TableMeta | undefined)?.origin.recipe : undefined;
   const r = (k: string, d: any) => (existing && existing[k] !== undefined && existing[k] !== null ? existing[k] : d);
   const hello = useStore((s) => s.hello);
-  const [index, setIndex] = useState<string[]>(r("index", []));
-  const [columns, setColumns] = useState<string[]>(r("columns", []));
-  const [values, setValues] = useState<string[]>(r("values", []));
-  const [agg, setAgg] = useState<string>(r("agg", "mean"));
-  const [idVars, setIdVars] = useState<string[]>(r("id_vars", []));
-  const [valueVars, setValueVars] = useState<string[]>(r("value_vars", []));
-  const [varName, setVarName] = useState<string>(r("var_name", "variable"));
-  const [valueName, setValueName] = useState<string>(r("value_name", "value"));
-  const [keys, setKeys] = useState<string[]>(r("keys", []));
-  const [aggs, setAggs] = useState<{ col: string; fn: string; name?: string }[]>(r("aggs", []));
-  const [right, setRight] = useState<string | null>(() => {
+  // remembered for the session when creating; editing a recipe starts from the recipe.
+  // Options per operation; column choices per source card.
+  const fresh = !!edit;
+  const cols = { card: cardId, fresh, clean: keepCols(meta) };
+  const opt = { fresh };
+  const [index, setIndex] = useRemembered<string[]>(`${op}.index`, r("index", []), cols);
+  const [columns, setColumns] = useRemembered<string[]>(`${op}.columns`, r("columns", []), cols);
+  const [values, setValues] = useRemembered<string[]>(`${op}.values`, r("values", []), cols);
+  const [agg, setAgg] = useRemembered<string>(`${op}.agg`, r("agg", "mean"), opt);
+  const [idVars, setIdVars] = useRemembered<string[]>(`${op}.id_vars`, r("id_vars", []), cols);
+  const [valueVars, setValueVars] = useRemembered<string[]>(`${op}.value_vars`, r("value_vars", []), cols);
+  const [varName, setVarName] = useRemembered<string>(`${op}.var_name`, r("var_name", "variable"), opt);
+  const [valueName, setValueName] = useRemembered<string>(`${op}.value_name`, r("value_name", "value"), opt);
+  const [keys, setKeys] = useRemembered<string[]>(`${op}.keys`, r("keys", []), cols);
+  const [aggs, setAggs] = useRemembered<{ col: string; fn: string; name?: string }[]>(`${op}.aggs`, r("aggs", []), {
+    card: cardId,
+    fresh,
+    clean: (v) => v.filter((a) => keepCol(meta)(a.col) !== undefined),
+  });
+  const [right, setRight] = useRemembered<string | null>(`${op}.right`, () => {
     if (existing?.inputs?.[1]) return existing.inputs[1];
     const others = tables().filter((t) => t.id !== cardId);
     const names = new Set((meta?.columns ?? []).map((c) => c.name.toLowerCase()));
     // prefer a table that shares a column name (a likely key)
     return (others.find((t) => t.columns.some((c) => names.has(c.name.toLowerCase()))) ?? others[0])?.id ?? null;
+  }, { card: cardId, fresh, clean: (v) => (v && tables().some((t) => t.id === v) ? v : undefined) });
+  const [on, setOn] = useRemembered<[string, string][]>(`${op}.on`, r("on", []), {
+    card: cardId,
+    fresh,
+    clean: (v) => {
+      const rm = tables().find((t) => t.id === right);
+      return v.filter(([a, b]) => keepCol(meta)(a) !== undefined && keepCol(rm)(b) !== undefined);
+    },
   });
-  const [on, setOn] = useState<[string, string][]>(r("on", []));
-  const [how, setHow] = useState<string>(r("how", "inner"));
-  const [stack, setStack] = useState<string[]>(existing?.inputs ?? [cardId]);
-  const [header, setHeader] = useState<string | null>(r("header", null));
-  const [subset, setSubset] = useState<string[]>(r("subset", []));
-  const [keep, setKeep] = useState<string>(r("keep", "first"));
+  const [how, setHow] = useRemembered<string>(`${op}.how`, r("how", "inner"), opt);
+  const [stack, setStack] = useRemembered<string[]>(`${op}.stack`, existing?.inputs ?? [cardId], {
+    card: cardId,
+    fresh,
+    clean: (v) => v.filter((id) => tables().some((t) => t.id === id)),
+  });
+  const [header, setHeader] = useRemembered<string | null>(`${op}.header`, r("header", null), { card: cardId, fresh, clean: keepCol(meta) });
+  const [subset, setSubset] = useRemembered<string[]>(`${op}.subset`, r("subset", []), cols);
+  const [keep, setKeep] = useRemembered<string>(`${op}.keep`, r("keep", "first"), opt);
   const [preview, setPreview] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const rightMeta = board.cards.find((c) => c.id === right) as TableMeta | undefined;
@@ -552,14 +581,22 @@ export function ReshapeDialog({ op, cardId, edit }: { op: string; cardId: string
 export function FormulaDialog({ cardId, col }: { cardId: string; col?: string }) {
   const meta = getCard(cardId) as TableMeta;
   const existing = col ? meta.columns.find((c) => c.id === col) : undefined;
-  const [name, setName] = useState(existing?.name ?? "");
-  const [text, setText] = useState(existing?.formula ?? "=");
+  // a new column's unsent name and formula are remembered per card until it is added
+  const draft = { card: cardId, fresh: !!existing };
+  const [name, setName] = useRemembered("formula.name", existing?.name ?? "", draft);
+  const [text, setText] = useRemembered("formula.text", existing?.formula ?? "=", draft);
   const [ok, setOk] = useState(false);
   const go = async () => {
     const r = existing
       ? await cmd("edit_formula_column", { card: cardId, col, text, name: name !== existing.name ? name : null })
       : await cmd("add_formula_column", { card: cardId, name, text });
-    if (r) close();
+    if (r) {
+      if (!existing) {
+        forget("formula.name", cardId);
+        forget("formula.text", cardId);
+      }
+      close();
+    }
   };
   return (
     <Dialog
@@ -592,6 +629,59 @@ export function FormulaDialog({ cardId, col }: { cardId: string; col?: string })
   );
 }
 
+// ---- row filter ----------------------------------------------------------------------------------
+
+export function RowFilterDialog({ cardId }: { cardId: string }) {
+  const meta = useStore((s) => s.board.cards.find((c) => c.id === cardId)) as TableMeta | undefined;
+  const current = meta?.view.rows;
+  // an unapplied formula is remembered per card; an existing filter opens as it is
+  const [text, setText] = useRemembered("rowfilter.text", current?.text ?? "=", { card: cardId, fresh: !!current });
+  const [ok, setOk] = useState(false);
+  if (!meta) return null;
+  const empty = !text.trim().replace(/^=/, "").trim();
+  const apply = async (t: string | null) => {
+    const r = await cmd("row_filter", { card: cardId, text: t });
+    if (r) {
+      forget("rowfilter.text", cardId);
+      close();
+    }
+  };
+  return (
+    <Dialog
+      title={
+        <>
+          Filter rows <span className="muted">· {meta.name}</span>
+        </>
+      }
+      foot={
+        <>
+          {current && (
+            <button className="btn" style={{ marginRight: "auto" }} onClick={() => apply(null)}>
+              Remove row filter
+            </button>
+          )}
+          <button className="btn" onClick={close}>
+            Cancel
+          </button>
+          <button className="btn primary" disabled={empty || !ok} onClick={() => apply(text)}>
+            Apply
+          </button>
+        </>
+      }
+    >
+      {current?.error && <div className="notice err">This row filter has an error and hides nothing: {current.error}</div>}
+      <div className="field">
+        <label>Show the rows where this is true</label>
+        <FormulaInput value={text} onChange={setText} card={cardId} autoFocus onSubmit={() => ok && !empty && apply(text)} onCheck={setOk} />
+      </div>
+      <div className="muted small" style={{ lineHeight: 1.6 }}>
+        Combine conditions with <span className="tk-keyword mono">and</span> / <span className="tk-keyword mono">or</span>; aggregates use the whole column. Example:{" "}
+        <span className="mono">=[mpg] &gt; MEAN([mpg]) or [origin] = "japan"</span>. Column filters still apply: a row is shown only when it passes them all.
+      </div>
+    </Dialog>
+  );
+}
+
 // ---- conditional format -----------------------------------------------------------------------
 
 const RULES = [
@@ -605,16 +695,21 @@ const RULES = [
 
 export function FormatDialog({ cardId, col }: { cardId: string; col?: string }) {
   const meta = getCard(cardId) as TableMeta;
-  const [kind, setKind] = useState<string>("scale");
-  const [target, setTarget] = useState<string | null>(col ?? meta.columns.find((c) => c.kind === "float" || c.kind === "int")?.id ?? meta.columns[0].id);
-  const [color, setColor] = useState("#ff9a3d");
-  const [op, setOp] = useState(">");
-  const [value, setValue] = useState("");
-  const [n, setN] = useState(10);
-  const [bottom, setBottom] = useState(false);
-  const [text, setText] = useState("=");
-  const [unique, setUnique] = useState(false);
-  const [scale, setScale] = useState(["#f8696b", "#ffeb84", "#63be7b"]);
+  // options per dialog; the column, value and formula per card (opened from a column: that column)
+  const [kind, setKind] = useRemembered<string>("format.kind", "scale");
+  const [target, setTarget] = useRemembered<string | null>(
+    "format.col",
+    col ?? meta.columns.find((c) => c.kind === "float" || c.kind === "int")?.id ?? meta.columns[0].id,
+    { card: cardId, fresh: !!col, clean: keepCol(meta) },
+  );
+  const [color, setColor] = useRemembered("format.color", "#ff9a3d");
+  const [op, setOp] = useRemembered("format.op", ">");
+  const [value, setValue] = useRemembered("format.value", "", { card: cardId });
+  const [n, setN] = useRemembered("format.n", 10);
+  const [bottom, setBottom] = useRemembered("format.bottom", false);
+  const [text, setText] = useRemembered("format.text", "=", { card: cardId });
+  const [unique, setUnique] = useRemembered("format.unique", false);
+  const [scale, setScale] = useRemembered("format.scale", ["#f8696b", "#ffeb84", "#63be7b"]);
   const formatMissing =
     kind === "formula" ? (text.trim().replace(/^=/, "").trim() ? null : "Write a condition, for example =[x] > 5.")
     : kind === "threshold" ? (value.trim() === "" ? "Enter a value to compare with." : null)
@@ -745,7 +840,16 @@ export function FilterPopover({ cardId, col, x, y }: { cardId: string; col: stri
   const current = meta.view.filters[col];
   const [data, setData] = useState<any>(null);
   const numeric = cm.kind === "int" || cm.kind === "float";
-  const [tab, setTab] = useState<string>(current?.kind ?? (numeric ? "range" : "values"));
+  const [tab, setTabState] = useState<string>(() => {
+    if (current) return current.kind === "null" || current.kind === "notnull" ? "values" : current.kind;
+    const last = recall<string>("filter.tab");
+    return last && (last !== "range" || numeric) ? last : numeric ? "range" : "values";
+  });
+  const setTab = (t: string) => {
+    setTabState(t);
+    remember("filter.tab", t);
+  };
+  const [regex, setRegex] = useRemembered("filter.regex", current?.kind === "text" ? !!current.regex : false, { fresh: current?.kind === "text" });
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [q, setQ] = useState(current?.q ?? "");
   const [search, setSearch] = useState("");
@@ -829,8 +933,11 @@ export function FilterPopover({ cardId, col, x, y }: { cardId: string; col: stri
         )}
         {tab === "text" && (
           <div className="field" style={{ marginTop: 8 }}>
-            <label>Contains (case-insensitive)</label>
+            <label>{regex ? "Matches the regular expression (case-insensitive)" : "Contains (case-insensitive)"}</label>
             <input className="input" autoFocus value={q} onChange={(e) => setQ(e.target.value)} />
+            <label className="small" style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 6 }}>
+              <input type="checkbox" checked={regex} onChange={(e) => setRegex(e.target.checked)} /> Regular expression
+            </label>
           </div>
         )}
         <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
@@ -844,7 +951,7 @@ export function FilterPopover({ cardId, col, x, y }: { cardId: string; col: stri
                 const all = data.values.length === checked.size && data.total === data.values.length;
                 apply(all ? null : { kind: "values", values: [...checked].map((k) => JSON.parse(k)) });
               } else if (tab === "range") apply({ kind: "range", min: lo === "" ? null : Number(lo), max: hi === "" ? null : Number(hi) });
-              else apply(q ? { kind: "text", q } : null);
+              else apply(q ? { kind: "text", q, regex } : null);
             }}
           >
             Apply
@@ -947,8 +1054,8 @@ export function PromptDialog({ title, label, value, ok, onOk }: { title: string;
 }
 
 export function ConsoleDialog() {
-  const [code, setCode] = useState("");
-  const [log, setLog] = useState<{ kind: string; text: string }[]>([]);
+  const [code, setCode] = useRemembered("console.code", "");
+  const [log, setLog] = useRemembered<{ kind: string; text: string }[]>("console.log", []);
   const names = useMemo(() => tables().map((t) => t.name), []);
   const run = async () => {
     if (!code.trim()) return;
@@ -1084,6 +1191,8 @@ export function Dialogs() {
       return <FormatDialog cardId={d.card} col={d.col} />;
     case "filter":
       return <FilterPopover cardId={d.card} col={d.col} x={d.x} y={d.y} />;
+    case "rowfilter":
+      return <RowFilterDialog cardId={d.card} />;
     case "files":
       return <FileBrowser d={d} />;
     case "script":

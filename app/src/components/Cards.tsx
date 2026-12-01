@@ -10,6 +10,7 @@ import type { CalcMeta, CardMeta, PlotMeta, TableMeta } from "../types";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { I } from "./icons";
 import { buildSpec } from "./plotspec";
+import { FindBar, openFind } from "./FindBar";
 import { TableGrid } from "./TableGrid";
 
 function Title({ c }: { c: CardMeta }) {
@@ -113,7 +114,9 @@ export function tableMenu(c: TableMeta): MenuItem[] {
     { label: "Transpose…", onClick: () => reshape("transpose", c.id) },
     { label: "Remove duplicates…", onClick: () => reshape("dedupe", c.id) },
     { label: "Summary statistics", onClick: () => summaryStats(c.id) },
-    { label: "Current view as new table", disabled: !c.view.sort.length && !Object.keys(c.view.filters).length, onClick: () => cmd("apply_view_as_table", { card: c.id }) },
+    { label: "Current view as new table", disabled: !c.view.sort.length && !Object.keys(c.view.filters).length && !c.view.rows, onClick: () => cmd("apply_view_as_table", { card: c.id }) },
+    { label: c.view.rows ? "Edit row filter…" : "Filter rows…", onClick: () => useStore.setState({ dialog: { kind: "rowfilter", card: c.id } }) },
+    { label: "Find…", hint: "Ctrl+F", onClick: () => openFind(c.id) },
     "-",
     { label: "Formula column…", onClick: () => useStore.setState({ dialog: { kind: "formula", card: c.id } }) },
     { label: "Conditional format…", onClick: () => useStore.setState({ dialog: { kind: "format", card: c.id } }) },
@@ -157,8 +160,28 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
           )}
           {c.frozen && <Chip cls="muted">frozen</Chip>}
           {nf > 0 && (
-            <Chip cls="flow" title="Clear all filters" onClick={() => cmd("clear_filter", { card: c.id })}>
+            <Chip cls="flow" title="Clear the column filters" onClick={() => cmd("clear_filter", { card: c.id })}>
               {nf} filter{nf > 1 ? "s" : ""} ×
+            </Chip>
+          )}
+          {c.view.rows && (
+            <Chip
+              cls={c.view.rows.error ? "err" : "flow"}
+              title={c.view.rows.error ? `Row filter error (hides nothing): ${c.view.rows.error}` : `Row filter ${c.view.rows.text}. Click to edit.`}
+              onClick={() => useStore.setState({ dialog: { kind: "rowfilter", card: c.id } })}
+            >
+              <span className="chip-text mono">rows: {c.view.rows.text.replace(/^=\s*/, "")}</span>
+              <span
+                role="button"
+                aria-label="Remove the row filter"
+                title="Remove the row filter"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  cmd("row_filter", { card: c.id, text: null });
+                }}
+              >
+                ×
+              </span>
             </Chip>
           )}
           {c.error && <Chip cls="err">error</Chip>}
@@ -179,6 +202,7 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
       }
     >
       {c.error ? <div className="card-error">{c.error}</div> : c.columns.length ? <TableGrid meta={c} /> : null}
+      {!c.error && c.columns.length > 0 && <FindBar cardId={c.id} />}
     </Shell>
   );
 });

@@ -24,6 +24,7 @@ import {
 import { isTauri } from "../kernel/client";
 import { card as getCard, cmd, redo, S, setTheme, tables, toggleStats, undo, useStore } from "../store";
 import type { TableMeta } from "../types";
+import { openFind } from "./FindBar";
 import { I } from "./icons";
 import { basename } from "../paths";
 
@@ -306,7 +307,9 @@ function paletteItems(): PaletteItem[] {
       { group: g, label: "Plot", run: () => newPlot(t.id) },
       { group: g, label: "Toggle column statistics", run: () => toggleStats(t.id) },
       { group: g, label: "Clear sort", run: () => cmd("clear_sort", { card: t.id }) },
-      { group: g, label: "Clear all filters", run: () => cmd("clear_filter", { card: t.id }) },
+      { group: g, label: "Filter rows…", run: () => useStore.setState({ dialog: { kind: "rowfilter", card: t.id } }) },
+      { group: g, label: "Find in table…", kbd: "Ctrl F", run: () => openFind(t.id) },
+      { group: g, label: "Clear all filters", run: () => cmd("clear_filter", { card: t.id, rows: true }) },
       { group: g, label: "Current view as new table", run: () => cmd("apply_view_as_table", { card: t.id }) },
       { group: g, label: "Export table…", run: () => exportTables([t.id]) },
       { group: g, label: "Duplicate card", run: () => cmd("duplicate_card", { card: t.id }) },

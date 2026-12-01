@@ -12,6 +12,7 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
+from . import formula as F
 from . import helpers
 from . import names as N
 
@@ -128,6 +129,11 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
     elif op == "view":
         src = inputs[0]
         mask, mcode = filter_mask(src, r.get("filters", {}), lambda c: colname(ins[0], c), "{in0}")
+        if r.get("_rows"):
+            # the row filter, already evaluated by the board (it needs the formula namespace)
+            rmask, rcode = r["_rows"]
+            mask = rmask if mask is None else (mask & rmask)
+            mcode = rcode if not mcode else f"({mcode}) & {rcode}"
         out = src if mask is None else src[mask]
         code = [f"out = {{in0}}[{mcode}]"] if mask is not None else ["out = {in0}.copy()"]
         sort = r.get("sort", [])
@@ -172,6 +178,8 @@ def input_columns_used(r: dict) -> dict[str, set[str]]:
             used[ins[1]].add(rc)
     if op == "view":
         first.update(r.get("filters", {}).keys())
+        if r.get("rows", {}).get("ast"):
+            first.update(F.reference_details(r["rows"]["ast"])[0])
         first.update(c for c, _ in r.get("sort", []))
     return used
 
@@ -197,16 +205,24 @@ def filter_mask(df: pd.DataFrame, filters: dict, colname: Callable[[str], str], 
             if any(v is None for v in vals):
                 m = m | s.isna()
                 c = f"({c} | {ref}.isna())"
+            if f.get("exclude"):
+                # "all except": stays short however many distinct values the column has
+                m = ~m
+                c = f"~{c}"
         elif kind == "range":
             lo, hi = f.get("min"), f.get("max")
             m = pd.Series(True, index=df.index)
             cs = []
+            dates = pd.api.types.is_datetime64_any_dtype(s.dtype)
+
+            def lit(v):
+                return f"pd.Timestamp({str(pd.Timestamp(v))!r})" if dates else repr(v)
             if lo is not None:
-                m &= s >= lo
-                cs.append(f"({ref} >= {lo!r})")
+                m &= s >= (pd.Timestamp(lo) if dates else lo)
+                cs.append(f"({ref} >= {lit(lo)})")
             if hi is not None:
-                m &= s <= hi
-                cs.append(f"({ref} <= {hi!r})")
+                m &= s <= (pd.Timestamp(hi) if dates else hi)
+                cs.append(f"({ref} <= {lit(hi)})")
             m = m.fillna(False)
             c = " & ".join(cs) or "True"
         elif kind == "text":

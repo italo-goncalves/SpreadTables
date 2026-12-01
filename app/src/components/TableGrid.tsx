@@ -17,6 +17,8 @@ import { kernel } from "../kernel/client";
 import { gridMetrics, usePrefs } from "../prefs";
 import { cmd, MenuItem, statsOn, useStore } from "../store";
 import type { ColumnMeta, TableMeta } from "../types";
+import { nextSort } from "../view";
+import { currentCell, matcher, openFind, useFind, useGoto } from "./FindBar";
 import { columnMenu, rowMenu } from "./menus";
 
 const BLOCK = 200;
@@ -59,7 +61,7 @@ function fitWidths(cardId: string, cols: ColumnMeta[], rows: Row[]) {
 const summaries = new Map<string, { version: number; data: Record<string, any> }>();
 
 export function viewKey(m: TableMeta) {
-  return `${m.epoch}|${usePrefs.getState().digits}|${m.version}|${JSON.stringify(m.view.sort)}|${JSON.stringify(m.view.filters)}|${JSON.stringify(m.view.formats)}`;
+  return `${m.epoch}|${usePrefs.getState().digits}|${m.version}|${JSON.stringify(m.view.sort)}|${JSON.stringify(m.view.filters)}|${m.view.rows?.text ?? ""}|${JSON.stringify(m.view.formats)}`;
 }
 
 let lastEpoch = "";
@@ -136,6 +138,13 @@ const KIND_ICON: Record<string, GridColumnIcon> = {
   other: GridColumnIcon.HeaderCode,
 };
 
+// The header's sort toggle: a zone just left of the menu dots, `SORT_W` px wide (cell-local x).
+const SORT_W = 18;
+function sortZone(width: number, showStats: boolean) {
+  const right = width - (showStats ? 10 : 30);
+  return [right - SORT_W, right] as const;
+}
+
 function withAlpha(hex: string, a: number) {
   const h = hex.replace("#", "");
   const r = parseInt(h.slice(0, 2), 16),
@@ -165,6 +174,16 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
   const cols = meta.columns;
   const editable = !meta.derived;
   const [summary, setSummary] = useState<Record<string, any> | null>(null);
+  const [hoverCol, setHoverCol] = useState<string | null>(null);
+  const pointerOnSort = useRef(false);
+  const inSortZone = (e: { bounds: Rectangle; localEventX: number; localEventY: number }) => {
+    const [z0, z1] = sortZone(e.bounds.width, showStats);
+    return e.localEventX >= z0 && e.localEventX < z1 && (!showStats || e.localEventY < font * 2.1);
+  };
+  const find = useFind((s) => s.bars[meta.id]);
+  const match = useMemo(() => (find ? matcher(find.q, find.regex) : null), [find?.q, find?.regex]);
+  const findCols = useMemo(() => (find?.cols ? new Set(find.cols) : null), [find?.cols]);
+  const goto = useGoto((s) => (s.goto?.card === meta.id ? s.goto : null));
 
   // ---- data fetching ----
   const ensure = useCallback(
@@ -289,6 +308,19 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
       const r = rowAt(meta.id, row);
       const cm = cols[col];
       const bar = r && cm ? r.bar?.[cm.id] : undefined;
+      if (match && r && cm && (!findCols || findCols.has(cm.id)) && match(r.cells[cm.id])) {
+        const cur = find?.current && find.current.row === row && find.current.col === cm.id;
+        const o = getComputedStyle(document.documentElement).getPropertyValue("--st-orange").trim();
+        ctx.save();
+        ctx.fillStyle = withAlpha(o, cur ? 0.55 : 0.22);
+        ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+        if (cur) {
+          ctx.strokeStyle = o;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2);
+        }
+        ctx.restore();
+      }
       if (bar) {
         ctx.save();
         ctx.fillStyle = withAlpha(bar[1], 0.35);
@@ -298,7 +330,7 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
       }
       drawContent();
     },
-    [meta.id, cols, tick],
+    [meta.id, cols, tick, match, findCols, find?.current],
   );
 
   const drawHeader = useCallback(
@@ -322,12 +354,22 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
       }
       const orange = getComputedStyle(document.documentElement).getPropertyValue("--st-orange").trim();
       const muted = getComputedStyle(document.documentElement).getPropertyValue("--st-muted").trim();
-      // sort / filter markers, to the left of the menu dots
-      let x = rect.x + rect.width - (showStats ? 10 : 30);
+      // sort toggle, then the filter marker, to the left of the menu dots
+      const [z0, z1] = sortZone(rect.width, showStats);
       ctx.save();
       ctx.font = `600 11px ${th.fontFamily}`;
       ctx.textBaseline = "middle";
       const yMid = rect.y + (showStats ? font * 1.15 : rect.height / 2);
+      if (sort || hoverCol === id) {
+        // the header colour behind the marker, so a long title ends cleanly under it
+        ctx.fillStyle = column.themeOverride?.bgHeader ?? (hoverCol === id ? th.bgHeaderHovered : th.bgHeader);
+        ctx.fillRect(rect.x + z0 - 2, rect.y + 1, z1 - z0 + 2, showStats ? font * 2.1 : rect.height - 2);
+        ctx.fillStyle = sort ? orange : muted;
+        const label = sort ? (sort.asc ? "↑" : "↓") + (meta.view.sort.length > 1 ? String(sort.i + 1) : "") : "↕";
+        const w = ctx.measureText(label).width;
+        ctx.fillText(label, rect.x + (z0 + z1) / 2 - w / 2, yMid);
+      }
+      let x = rect.x + z0 - 2;
       if (filtered) {
         ctx.fillStyle = orange;
         ctx.beginPath();
@@ -339,13 +381,6 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
         ctx.lineTo(x - 6, yMid);
         ctx.closePath();
         ctx.fill();
-        x -= 12;
-      }
-      if (sort) {
-        ctx.fillStyle = orange;
-        const label = (sort.asc ? "↑" : "↓") + (meta.view.sort.length > 1 ? String(sort.i + 1) : "");
-        const w = ctx.measureText(label).width;
-        ctx.fillText(label, x - w, yMid);
       }
       ctx.restore();
       if (s) {
@@ -381,7 +416,7 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
         ctx.restore();
       }
     },
-    [showStats, summary, sortIdx, meta.view.filters, meta.view.sort.length, font],
+    [showStats, summary, sortIdx, meta.view.filters, meta.view.sort.length, font, hoverCol],
   );
 
   // ---- editing ----
@@ -447,6 +482,23 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
     [meta.id, cols, editable],
   );
 
+  // the selected cell, where Find starts from
+  useEffect(() => {
+    const cell = selection.current?.cell;
+    if (cell) currentCell.set(meta.id, { row: cell[1], col: cols[cell[0]]?.id ?? null });
+    else currentCell.delete(meta.id);
+  }, [selection, cols]);
+
+  // Find asked to show a cell: select it and scroll it into view
+  useEffect(() => {
+    if (!goto) return;
+    const c = cols.findIndex((x) => x.id === goto.col);
+    if (c < 0) return;
+    setSelection({ columns: CompactSelection.empty(), rows: CompactSelection.empty(), current: { cell: [c, goto.row], range: { x: c, y: goto.row, width: 1, height: 1 }, rangeStack: [] } });
+    ref.current?.scrollTo(c, goto.row, "both", 0, 0, { vAlign: "center" });
+    ensure(goto.row - 40, goto.row + 80);
+  }, [goto?.n]);
+
   // selection -> status bar
   useEffect(() => {
     const rg = currentRange();
@@ -489,6 +541,12 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
   const openMenu = (items: MenuItem[], x: number, y: number) => useStore.setState({ menu: { x, y, items } });
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      e.stopPropagation();
+      openFind(meta.id);
+      return;
+    }
     const rg = currentRange();
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d" && rg && editable) {
       e.preventDefault();
@@ -517,7 +575,11 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
         smoothScrollY
         theme={gridTheme}
         gridSelection={selection}
-        onGridSelectionChange={setSelection}
+        onGridSelectionChange={(sel) => {
+          // a (shift-)click on a sort toggle sorts; it does not select columns
+          if (pointerOnSort.current && sel.columns.length && !sel.current) return;
+          setSelection(sel);
+        }}
         onCellEdited={onCellEdited}
         onPaste={onPaste}
         onDelete={onDelete}
@@ -535,8 +597,20 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
           e.preventDefault();
           openMenu(columnMenu(meta, cols[c]), e.bounds.x + e.localEventX, e.bounds.y + e.localEventY);
         }}
-        onHeaderClicked={(c) => {
+        onHeaderClicked={(c, e) => {
+          if (inSortZone(e)) {
+            e.preventDefault(); // sorting does not select the column
+            cmd("sort", { card: meta.id, keys: nextSort(meta.view.sort, cols[c].id, e.shiftKey) });
+            return;
+          }
           useStore.setState({ selectedCol: { card: meta.id, col: cols[c].id }, selected: meta.id });
+        }}
+        onItemHovered={(a) => {
+          const id = a.kind === "header" ? cols[a.location[0]]?.id ?? null : null;
+          if (id !== hoverCol) setHoverCol(id);
+        }}
+        onMouseMove={(a) => {
+          pointerOnSort.current = a.kind === "header" && inSortZone(a);
         }}
         onCellContextMenu={([c, r], e) => {
           e.preventDefault();
@@ -547,7 +621,7 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
           openMenu(rowMenu(meta, labelsFor(range.y, range.height), cols.slice(range.x, range.x + range.width), range.y), e.bounds.x + e.localEventX, e.bounds.y + e.localEventY);
         }}
         overscrollX={40}
-        keybindings={{ search: true, selectAll: true, selectRow: true, selectColumn: true, downFill: false }}
+        keybindings={{ search: false, selectAll: true, selectRow: true, selectColumn: true, downFill: false }}
       />
     </div>
   );
