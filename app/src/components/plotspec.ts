@@ -120,5 +120,11 @@ export function buildSpec(d: any, spec: PlotSpec, theme: string) {
     };
   }
   const m: any = multi && d.mark === "line" ? { ...mark, point: { size: 24, filled: true } } : mark;
-  return { ...base, mark: m, encoding: enc, ...(params ? { params } : {}) };
+  // dragging a box selects points (a Linked filter on the plot's table, SPEC 17.4)
+  const brushable = d.mark === "point" || d.mark === "line" || d.mark === "area";
+  const brush = brushable
+    ? [{ name: "brush", select: { type: "interval", encodings: d.mark === "point" && f.y && !(d.series?.length > 1) ? ["x", "y"] : ["x"] } }]
+    : [];
+  const all = [...(params ?? []), ...brush];
+  return { ...base, mark: m, encoding: enc, ...(all.length ? { params: all } : {}) };
 }

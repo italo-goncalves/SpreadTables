@@ -76,6 +76,19 @@ export function rowMenu(meta: TableMeta, labels: number[], cols: ColumnMeta[], v
   // view position -> position in the table's own order is only known for unsorted, unfiltered views
   const plainView = !meta.view.sort.length && !Object.keys(meta.view.filters).length && !meta.view.rows;
   const items: MenuItem[] = [];
+  const op = meta.derived ? meta.origin.recipe?.op : null;
+  if ((op === "group_by" || op === "pivot") && n === 1)
+    items.push(
+      {
+        label: "Show source rows",
+        hint: "drill down",
+        onClick: async () => {
+          const r = await cmd<{ card: string; rows: number }>("drill", { card: meta.id, row: labels[0], col: cols.length === 1 ? cols[0].id : null });
+          if (r) useStore.setState({ selected: r.card });
+        },
+      },
+      "-",
+    );
   if (cols.length === 1) {
     // filter by the selected cells' values (the kernel reads the raw values, not the display text)
     const c = cols[0];

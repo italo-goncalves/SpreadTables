@@ -42,6 +42,7 @@ export interface ViewState {
   formats: FormatRule[];
   widths: Record<string, number>;
   numfmt?: Record<string, NumberFormat>; // number formats by column
+  linked?: { plot: string; name: string; cols: string[] }; // filters set by selecting in a plot
 }
 
 /** How a column's numbers are shown (a view setting). */

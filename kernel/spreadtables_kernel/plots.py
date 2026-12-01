@@ -86,7 +86,8 @@ def plot_data(board: Board, card: str) -> dict:
             long.append(part)
             series.append({"name": yc, "col": next(i for i, n in t.cols.pairs if n == yc)})
         data = pd.concat(long, ignore_index=True)
-        fields["y"] = {"title": ys[0] if len(ys) == 1 else "value", "kind": kinds[ys[0]]}
+        fields["y"] = {"title": ys[0] if len(ys) == 1 else "value", "kind": kinds[ys[0]],
+                       "col": spec["y"][0] if len(ys) == 1 else None}
     else:
         keep = [x] + ([color] if color else []) + ([size] if size else [])
         data = df[keep].rename(columns={x: "x", **({color: "color"} if color else {}), **({size: "size"} if size else {})})
@@ -125,6 +126,7 @@ def plot_data(board: Board, card: str) -> dict:
         else:
             fields["y"]["title"] = "count" if not ys else f"count of {fields['y']['title']}"
         fields["agg"] = agg
+        fields["y"]["col"] = None   # an aggregate, not a column's own values
     elif len(data) > MAX_POINTS:
         sampled = {"shown": MAX_POINTS, "of": len(data)}
         data = data.sample(MAX_POINTS, random_state=0)

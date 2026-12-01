@@ -97,6 +97,34 @@ def cleaning() -> None:
     save(b, "cleaning.stb")
 
 
+def exploration() -> None:
+    """Phase 4: drill-down, bins and linked filters on the Titanic passengers."""
+    b = Board()
+    t = imp(b, "titanic.csv", 40, 40)
+    c = lambda n: col(b, t, n)  # noqa: E731
+    g = b.command("group_by", {"card": t, "keys": [c("class"), c("sex")], "name": "survival by class and sex",
+                               "aggs": [{"col": c("survived"), "fn": "mean", "name": "survival rate"},
+                                        {"col": c("survived"), "fn": "size", "name": "passengers"}]})["card"]
+    a = b.command("group_by", {"card": t, "keys": [c("age")], "name": "survival by age",
+                               "bins": {c("age"): {"width": 10}},
+                               "aggs": [{"col": c("survived"), "fn": "mean", "name": "survival rate"},
+                                        {"col": c("survived"), "fn": "size", "name": "passengers"}]})["card"]
+    b.command("pivot", {"card": t, "index": [c("class")], "columns": [c("sex")], "values": [c("survived")],
+                        "agg": "mean", "name": "survival pivot"})
+    b.recompute()
+    b.command("new_plot", {"card": t, "name": "age and fare",
+                           "spec": {"mark": "point", "x": c("age"), "y": [c("fare")], "color": c("class")}})
+    b.command("new_plot", {"card": a, "name": "survival by age plot",
+                           "spec": {"mark": "bar", "x": col(b, a, "age from"), "y": [col(b, a, "survival rate")]}})
+    b.recompute()
+    names = {c.name: c for c in b.cards.values()}
+    for name, x, y in (("titanic", 40, 40), ("survival by class and sex", 680, 40), ("survival pivot", 1320, 40),
+                       ("age and fare", 40, 480), ("survival by age", 680, 480), ("survival by age plot", 1320, 480)):
+        names[name].x, names[name].y = x, y
+    save(b, "exploration.stb")
+
+
 if __name__ == "__main__":
     penguins()
     cleaning()
+    exploration()

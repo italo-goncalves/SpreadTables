@@ -1674,17 +1674,20 @@ class Board:
         return {"card": c.id}
 
     def cmd_pivot(self, card: str, index: list[str], columns: list[str], values: list[str], agg: str = "sum",
-                  fill=None, name: str | None = None) -> dict:
+                  fill=None, name: str | None = None, bins: dict | None = None) -> dict:
+        """`bins`: {col id: {"width": w} | {"count": n} | {"period": "month"…}} for key columns."""
         return self._derive("pivot", [card], {"index": index, "columns": columns, "values": values, "agg": agg,
-                                              "fill": fill}, name)
+                                              "fill": fill, "bins": bins or {}}, name)
 
     def cmd_melt(self, card: str, id_vars: list[str], value_vars: list[str] | None = None,
                  var_name: str = "variable", value_name: str = "value", name: str | None = None) -> dict:
         return self._derive("melt", [card], {"id_vars": id_vars, "value_vars": value_vars or [],
                                              "var_name": var_name, "value_name": value_name}, name)
 
-    def cmd_group_by(self, card: str, keys: list[str], aggs: list[dict], name: str | None = None) -> dict:
-        return self._derive("group_by", [card], {"keys": keys, "aggs": aggs}, name)
+    def cmd_group_by(self, card: str, keys: list[str], aggs: list[dict], name: str | None = None,
+                     bins: dict | None = None) -> dict:
+        """`bins`: {col id: {"width": w} | {"count": n} | {"period": "month"…}} for key columns."""
+        return self._derive("group_by", [card], {"keys": keys, "aggs": aggs, "bins": bins or {}}, name)
 
     def cmd_join(self, left: str, right: str, on: list, how: str = "inner", suffixes=None,
                  name: str | None = None) -> dict:
@@ -1707,6 +1710,109 @@ class Board:
 
     def cmd_summary_stats(self, card: str, name: str | None = None) -> dict:
         return self._derive("summary", [card], {}, name)
+
+    def _key_filter(self, src: TableCard, cid: str, value: Any, bin_spec: dict | None) -> dict:
+        """The column filter selecting the source rows behind one key value of a group-by or
+        pivot (a bin: its range, the upper end left out)."""
+        if value is None or CT.is_missing(value):
+            return {"kind": "null"}
+        if not bin_spec:
+            return {"kind": "values", "values": [E.jsonable(value)]}
+        if bin_spec.get("period"):
+            from .helpers import PERIODS
+            start = pd.Timestamp(value)
+            end = (pd.Period(start, PERIODS[bin_spec["period"]]) + 1).start_time
+            return {"kind": "range", "min": start.isoformat(), "max": end.isoformat(), "below": True}
+        from .helpers import nice_width
+        w = float(bin_spec["width"]) if bin_spec.get("width") else \
+            nice_width(src.df[src.cols.name(cid)].dropna(), int(bin_spec.get("count") or 10))
+        start = float(value)
+        return {"kind": "range", "min": start, "max": start + w, "below": True}
+
+    def cmd_drill(self, card: str, row: int, col: str | None = None) -> dict:
+        """Show the source rows behind one row of a group-by or pivot (and, for a pivot, one
+        of its value columns) as column filters on the source table's view."""
+        c = self.table(card)
+        op = c.origin.get("recipe", {}).get("op") if c.derived else None
+        if op not in ("group_by", "pivot"):
+            raise CommandError("Only rows of a group-by or a pivot have source rows behind them.")
+        r = c.origin["recipe"]
+        src = self.table(r["inputs"][0])
+        bins = r.get("bins") or {}
+        keys = r["keys"] if op == "group_by" else r.get("index", [])
+        if row not in c.df.index:
+            raise CommandError("That row no longer exists.")
+        filters: dict[str, dict] = {}
+        for k in keys:
+            if k not in src.cols.ids():
+                raise CommandError("A column this table was made from no longer exists.")
+            name = src.cols.name(k)
+            spec = bins.get(k)
+            out_name = name if not spec else (f"{name} ({spec['period']})" if spec.get("period") else f"{name} from")
+            filters[k] = self._key_filter(src, k, c.df.at[row, out_name], spec)
+        if op == "pivot" and col and col in c.cols.ids() and len(r.get("columns", [])) == 1:
+            k = r["columns"][0]
+            label = c.cols.name(col)
+            spec = bins.get(k)
+            values = src.df[src.cols.name(k)].dropna().unique()
+            from .helpers import flat_columns
+            match = [v for v in values if flat_columns(pd.DataFrame(columns=[v])).columns[0] == label]
+            if spec and not spec.get("period"):
+                try:
+                    filters[k] = self._key_filter(src, k, float(label), spec)
+                except ValueError:
+                    pass
+            elif match:
+                filters[k] = {"kind": "values", "values": [E.jsonable(v) for v in match]}
+        s = self._view_change(src.id)
+        # the source rows behind this row, and no others: earlier column filters go
+        s.view["filters"] = filters
+        s.view.pop("linked", None)
+        s._pos_cache = None
+        s._mask_cache = None
+        return {"card": src.id, "rows": self.view_count(s)}
+
+    def cmd_linked_filter(self, plot: str, select: dict | None) -> dict:
+        """Filter the views of a plot's table, and of the tables derived from it that have the
+        same columns, to what is selected in the plot (no selection: remove the filters this
+        plot set). select: {col id: {"range": [lo, hi]} | {"values": [...]}}."""
+        p = self.card(plot)
+        if not isinstance(p, PlotCard) or not p.input:
+            raise CommandError("That is not a plot of a table.")
+        src = self.table(p.input)
+        targets = [src] + [self.cards[d] for d in self.dependents(src.id) if isinstance(self.cards[d], TableCard)]
+        names = {cid: src.cols.name(cid) for cid in (select or {}) if cid in src.cols.ids()}
+        changed = []
+        for t in targets:
+            linked = t.view.get("linked") or {}
+            if not select and linked.get("plot") != plot:
+                continue
+            self.touch(t.id)
+            for cid in linked.get("cols", []) if linked.get("plot") == plot else []:
+                t.view.get("filters", {}).pop(cid, None)
+            t.view.pop("linked", None)
+            if select:
+                cols = []
+                for cid, sel in select.items():
+                    tid = t.cols.id(names[cid]) if cid in names else None
+                    if tid is None:
+                        continue
+                    if "range" in sel:
+                        lo, hi = sel["range"]
+                        dates = E.kind_of(t.df[names[cid]]) == "date"
+                        if dates:
+                            lo, hi = pd.Timestamp(lo, unit="ms").isoformat(), pd.Timestamp(hi, unit="ms").isoformat()
+                        spec = {"kind": "range", "min": min(lo, hi), "max": max(lo, hi)}
+                    else:
+                        spec = {"kind": "values", "values": list(sel["values"])}
+                    t.view.setdefault("filters", {})[tid] = spec
+                    cols.append(tid)
+                if cols:
+                    t.view["linked"] = {"plot": plot, "name": p.name, "cols": cols}
+            t._pos_cache = None
+            t._mask_cache = None
+            changed.append(t.id)
+        return {"cards": changed}
 
     def cmd_apply_view_as_table(self, card: str, name: str | None = None) -> dict:
         c = self.table(card)
