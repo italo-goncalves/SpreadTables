@@ -32,6 +32,61 @@ def _names(colname: ColName, card: str, ids) -> list[str]:
     return [colname(card, c) for c in ids]
 
 
+def _bin(src: pd.DataFrame, name: str, spec: dict, var: str, code: list[str], used: set[str], wvar: str = "w"):
+    """Replace a key column by its bin starts (SPEC 17.4). Returns (frame, key name, width or
+    period) and adds the matching code. Numbers: {"width": w} or {"count": n}; dates:
+    {"period": "day" | "week" | "month" | "quarter" | "year"}."""
+    s = src[name]
+    used.add("bin_start")
+    if spec.get("period"):
+        if not pd.api.types.is_datetime64_any_dtype(s.dtype):
+            raise RecipeError(f"“{name}” is not a date column, so it cannot be grouped by {spec['period']}.")
+        period = spec["period"]
+        if period not in helpers.PERIODS:
+            raise RecipeError(f"Unknown period {period}.")
+        key = f"{name} ({period})"
+        out = src.assign(**{key: helpers.bin_start(s, period=period)}).drop(columns=[name])
+        code.append(f"{var} = {var}.assign(**{{{key!r}: bin_start({var}[{name!r}], period={period!r})}})"
+                    f".drop(columns=[{name!r}])")
+        return out, key, period
+    if not pd.api.types.is_numeric_dtype(s.dtype) or pd.api.types.is_bool_dtype(s.dtype):
+        raise RecipeError(f"“{name}” is not a number column, so it cannot be put in ranges.")
+    if spec.get("width"):
+        w = float(spec["width"])
+        if w <= 0:
+            raise RecipeError("The bin width must be above zero.")
+        wcode = repr(w)
+    else:
+        used.add("nice_width")
+        w = helpers.nice_width(s.dropna(), int(spec.get("count") or 10))
+        wcode = f"nice_width({var}[{name!r}].dropna(), {int(spec.get('count') or 10)})"
+    key = f"{name} from"
+    out = src.assign(**{key: helpers.bin_start(s, width=w)}).drop(columns=[name])
+    code.append(f"{wvar} = {wcode}")
+    code.append(f"{var} = {var}.assign(**{{{key!r}: bin_start({var}[{name!r}], width={wvar})}})"
+                f".drop(columns=[{name!r}])")
+    return out, key, w
+
+
+def _with_bins(r: dict, src: pd.DataFrame, names: list[str], ids: list[str], code: list[str], used: set[str]):
+    """Bin the key columns that have a bin setting; returns (frame, new key names, {key: width})."""
+    bins = r.get("bins") or {}
+    if not any(i in bins for i in ids):
+        return src, names, {}
+    code.append("src = {in0}")
+    out, keys, widths = src, [], {}
+    for name, cid in zip(names, ids):
+        if cid in bins and bins[cid]:
+            wvar = f"w{len(widths) + 1}"
+            out, key, w = _bin(out, name, bins[cid], "src", code, used, wvar)
+            keys.append(key)
+            if not isinstance(w, str):
+                widths[key] = (w, wvar)
+        else:
+            keys.append(name)
+    return out, keys, widths
+
+
 def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataFrame, list[str], set[str]]:
     """Returns (result, code lines, helper names used)."""
     op = r["op"]
@@ -42,6 +97,10 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
         idx = _names(colname, ins[0], r.get("index", []))
         cols = _names(colname, ins[0], r.get("columns", []))
         vals = _names(colname, ins[0], r.get("values", []))
+        pre: list[str] = []
+        src, keys, _w = _with_bins(r, src, idx + cols, list(r.get("index", [])) + list(r.get("columns", [])), pre,
+                                   helpers_used)
+        idx, cols = keys[:len(idx)], keys[len(idx):]
         agg = r.get("agg", "sum")
         if agg not in AGGS:
             raise RecipeError(f"Unknown aggregation {agg}.")
@@ -55,9 +114,9 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
             out = out.reset_index()
         out = helpers.flat_columns(out)
         helpers_used.add("flat_columns")
-        code = [f"out = {{in0}}.pivot_table(index={idx!r}, columns={cols!r}, values={values_arg!r}, "
-                f"aggfunc={agg!r}, observed=True)" + (".reset_index()" if idx else ""),
-                "out = flat_columns(out)"]
+        code = pre + [f"out = {'src' if pre else '{in0}'}.pivot_table(index={idx!r}, columns={cols!r}, "
+                      f"values={values_arg!r}, aggfunc={agg!r}, observed=True)" + (".reset_index()" if idx else ""),
+                      "out = flat_columns(out)"]
         if r.get("fill") is not None:
             out = out.fillna(r["fill"])
             code.append(f"out = out.fillna({r['fill']!r})")
@@ -73,6 +132,8 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
     elif op == "group_by":
         src = inputs[0]
         keys = _names(colname, ins[0], r.get("keys", []))
+        pre = []
+        src, keys, widths = _with_bins(r, src, keys, list(r.get("keys", [])), pre, helpers_used)
         spec: dict[str, tuple[str, str]] = {}
         taken = list(keys)
         for a in r.get("aggs", []):
@@ -88,7 +149,14 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
         if not spec:
             spec = {"rows": (keys[0], "size")}
         out = src.groupby(keys, as_index=False, dropna=False, observed=True).agg(**spec)
-        code = [f"out = {{in0}}.groupby({keys!r}, as_index=False, dropna=False, observed=True).agg(**{spec!r})"]
+        code = pre + [f"out = {'src' if pre else '{in0}'}.groupby({keys!r}, as_index=False, dropna=False, "
+                      f"observed=True).agg(**{spec!r})"]
+        for key, (w, wvar) in widths.items():
+            # the end of each number range, next to its start
+            to = key[: -len(" from")] + " to"
+            pos = list(out.columns).index(key) + 1
+            out.insert(pos, to, out[key] + w)
+            code.append(f"out.insert({pos}, {to!r}, out[{key!r}] + {wvar})")
     elif op == "join":
         left, right = inputs[0], inputs[1]
         lon = _names(colname, ins[0], [p[0] for p in r.get("on", [])])
@@ -225,8 +293,13 @@ def filter_mask(df: pd.DataFrame, filters: dict, colname: Callable[[str], str], 
                 m &= s >= (pd.Timestamp(lo) if dates else lo)
                 cs.append(f"({ref} >= {lit(lo)})")
             if hi is not None:
-                m &= s <= (pd.Timestamp(hi) if dates else hi)
-                cs.append(f"({ref} <= {lit(hi)})")
+                # "below": the upper end is left out, as for a bin [from, to)
+                if f.get("below"):
+                    m &= s < (pd.Timestamp(hi) if dates else hi)
+                    cs.append(f"({ref} < {lit(hi)})")
+                else:
+                    m &= s <= (pd.Timestamp(hi) if dates else hi)
+                    cs.append(f"({ref} <= {lit(hi)})")
             m = m.fillna(False)
             c = " & ".join(cs) or "True"
         elif kind == "text":

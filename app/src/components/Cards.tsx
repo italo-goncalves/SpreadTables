@@ -182,6 +182,11 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
             </Chip>
           )}
           {c.frozen && <Chip cls="muted">frozen</Chip>}
+          {c.view.linked && (
+            <Chip cls="flow" title={`Filtered by a selection in ${c.view.linked.name}. Click to clear it.`} onClick={() => cmd("linked_filter", { plot: c.view.linked!.plot, select: null })}>
+              linked: {c.view.linked.name} ×
+            </Chip>
+          )}
           {c.clean?.some((s) => s.error) && (
             <Chip cls="err" title="A cleaning step no longer applies; see the inspector">
               step warning
@@ -267,10 +272,34 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
         view.current?.finalize();
         const r = await embed(host.current, spec as any, { actions: false, renderer: "canvas", tooltip: { theme: theme } });
         view.current = r;
+        if (import.meta.env.DEV) ((window as any).__vega ??= {})[c.id] = r.view;
         // lineage: hovering the plot highlights the columns it uses; hovering one series
         // (mark or legend entry) narrows the highlight to that series' column
         const all = [c.spec.x, ...(c.spec.y || []), c.spec.color, c.spec.size].filter(Boolean) as string[];
         hostCols.current = all;
+        // a box dragged over points or lines, or a bar clicked: a Linked filter on the plot's table
+        const f = d.fields;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const link = (select: Record<string, unknown> | null) => {
+          clearTimeout(timer);
+          timer = setTimeout(() => cmd("linked_filter", { plot: c.id, select }), 250);
+        };
+        if ((spec as any).params?.some((x: any) => x.name === "brush")) {
+          r.view.addSignalListener("brush", (_n: string, v: any) => {
+            const sel: Record<string, unknown> = {};
+            if (v?.x && f.x?.col) sel[f.x.col] = { range: v.x };
+            if (v?.y && f.y?.col) sel[f.y.col] = { range: v.y };
+            link(Object.keys(sel).length ? sel : null);
+          });
+        }
+        if (d.mark === "bar" || d.binned) {
+          r.view.addEventListener("click", (_e: any, item: any) => {
+            const dt = item?.datum;
+            if (!dt || !f.x?.col) return link(null);
+            if (d.binned && dt.x0 !== undefined) return link({ [f.x.col]: { range: [dt.x0, dt.x1] } });
+            if (dt.x !== undefined) link({ [f.x.col]: { values: [dt.x] } });
+          });
+        }
         if ((spec as any).params?.some((x: any) => x.name === "hl")) {
           try {
             r.view.addSignalListener("hl", (_n: string, v: any) => {

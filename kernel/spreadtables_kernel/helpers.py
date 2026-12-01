@@ -10,11 +10,14 @@ import pandas as pd
 
 def flat_columns(df):
     """Flatten multi-level column labels to text: ('sales', 2024) -> 'sales · 2024'."""
+    def text(p):
+        return str(int(p)) if isinstance(p, float) and p.is_integer() else str(p)
+
     def label(c):
         if isinstance(c, tuple):
-            parts = [str(p) for p in c if str(p) != ""]
+            parts = [text(p) for p in c if str(p) != ""]
             return " · ".join(parts)
-        return str(c)
+        return text(c)
     out = df.copy()
     out.columns = [label(c) for c in df.columns]
     return out
@@ -215,8 +218,29 @@ def breaks_rules(df, rules):
     return bad
 
 
+def nice_width(s, count):
+    """A round bin width (1, 2, 2.5 or 5 times a power of ten) giving about `count` bins."""
+    import math
+    lo, hi = float(s.min()), float(s.max())
+    raw = (hi - lo) / max(1, count) if hi > lo else 1.0
+    p = 10 ** math.floor(math.log10(raw))
+    return next(m * p for m in (1, 2, 2.5, 5, 10) if m * p >= raw)
+
+
+PERIODS = {"day": "D", "week": "W", "month": "M", "quarter": "Q", "year": "Y"}
+
+
+def bin_start(s, width=None, period=None):
+    """The start of each value's bin: numbers in ranges of `width` (multiples of it), dates
+    by day, week, month, quarter or year."""
+    if period:
+        return pd.to_datetime(s).dt.to_period(PERIODS[period]).dt.start_time
+    return np.floor(s / width) * width
+
+
 HELPERS = {"flat_columns": flat_columns, "summary": summary, "to_bool": to_bool, "single_value": single_value,
            "is_true": is_true, "tidy": tidy, "scan": scan, "cell": cell, "unaccent": unaccent, "re_sub": re_sub, "number": number,
-           "lump": lump, "lump_min": lump_min, "near_duplicates": near_duplicates, "breaks_rules": breaks_rules}
+           "lump": lump, "lump_min": lump_min, "near_duplicates": near_duplicates, "breaks_rules": breaks_rules,
+           "nice_width": nice_width, "bin_start": bin_start}
 
 _ = np  # keep numpy imported for helpers that may need it

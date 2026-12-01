@@ -413,6 +413,25 @@ terms in `GLOSSARY.md`.
   seed) and `samples/cleaning.stb`, whose Cleaned table gives back the real penguin counts
   (344 birds; Adelie 152, Gentoo 124, Chinstrap 68).
 
+## Phase 4: exploration (2026-12-01)
+
+- **Bins** are part of group-by and pivot recipes (`bins`: width, about N ranges with a
+  round width, or a date period). A number key becomes "x from" and, in a group-by, "x to";
+  a date key becomes "x (month)" holding the period's start. Each width gets its own
+  script variable (`w1`, `w2`). Pivot labels that are whole numbers drop the ".0".
+- **Drill-down** (a group-by or pivot row's menu, Show source rows) replaces the source
+  table's column filters with the key values of that row (a bin: its range, the upper end
+  left out, a new `below` flag of range filters) and selects the source.
+- **Linked filters:** dragging a box over a point, line or area plot, or clicking a bar,
+  sets range or value filters on the plot's table and on tables derived from it that have
+  the same column names; `view.linked` marks them so the chip (or an empty selection)
+  clears them together. Plots always show their table's full data, so a selection never
+  feeds back into the plot that made it. Aggregated y values are never filtered on.
+- **Testing note:** Vega starts a box only after the pointer has moved over the plot, as
+  a real mouse does; synthetic events must send a `pointermove` first. The dev build puts
+  each plot's Vega view in `window.__vega` for such checks.
+- **Sample:** `samples/exploration.stb` (Titanic passengers).
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.

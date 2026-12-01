@@ -245,6 +245,7 @@ export function ReshapeDialog({ op, cardId, edit }: { op: string; cardId: string
   const [varName, setVarName] = useRemembered<string>(`${op}.var_name`, r("var_name", "variable"), opt);
   const [valueName, setValueName] = useRemembered<string>(`${op}.value_name`, r("value_name", "value"), opt);
   const [keys, setKeys] = useRemembered<string[]>(`${op}.keys`, r("keys", []), cols);
+  const [bins, setBins] = useRemembered<Record<string, BinSpec | null>>(`${op}.bins`, r("bins", {}), { card: cardId, fresh });
   const [aggs, setAggs] = useRemembered<{ col: string; fn: string; name?: string }[]>(`${op}.aggs`, r("aggs", []), {
     card: cardId,
     fresh,
@@ -305,11 +306,11 @@ export function ReshapeDialog({ op, cardId, edit }: { op: string; cardId: string
   const params = (): [string, Record<string, unknown>] => {
     switch (op) {
       case "pivot":
-        return ["pivot", { card: cardId, index, columns, values, agg }];
+        return ["pivot", { card: cardId, index, columns, values, agg, bins: pickBins(bins, [...index, ...columns]) }];
       case "melt":
         return ["melt", { card: cardId, id_vars: idVars, value_vars: valueVars, var_name: varName, value_name: valueName }];
       case "group_by":
-        return ["group_by", { card: cardId, keys, aggs }];
+        return ["group_by", { card: cardId, keys, aggs, bins: pickBins(bins, keys) }];
       case "join":
         return ["join", { left: cardId, right, on, how }];
       case "concat":
@@ -364,6 +365,7 @@ export function ReshapeDialog({ op, cardId, edit }: { op: string; cardId: string
           <label>Columns — their values become new columns</label>
           <ColPick meta={meta} value={columns} onChange={setColumns} />
         </div>
+        <BinPick meta={meta} keys={[...index, ...columns]} bins={bins} setBins={setBins} />
         <div className="field">
           <label>Values</label>
           <ColPick meta={meta} value={values} onChange={setValues} />
@@ -408,6 +410,7 @@ export function ReshapeDialog({ op, cardId, edit }: { op: string; cardId: string
           <label>Group by</label>
           <ColPick meta={meta} value={keys} onChange={setKeys} />
         </div>
+        <BinPick meta={meta} keys={keys} bins={bins} setBins={setBins} />
         <div className="field">
           <label>Aggregations</label>
           {aggs.map((a, i) => (
@@ -832,6 +835,65 @@ export function FormatDialog({ cardId, col }: { cardId: string; col?: string }) 
         </div>
       )}
     </Dialog>
+  );
+}
+
+// ---- bins for group-by and pivot keys ---------------------------------------------------------------
+
+type BinSpec = { width?: number; count?: number; period?: string };
+
+function pickBins(bins: Record<string, BinSpec | null>, keys: string[]) {
+  const out: Record<string, BinSpec> = {};
+  for (const k of keys) if (bins[k]) out[k] = bins[k]!;
+  return out;
+}
+
+/** For each number or date key: every value, ranges, or periods. */
+function BinPick({ meta, keys, bins, setBins }: { meta: TableMeta; keys: string[]; bins: Record<string, BinSpec | null>; setBins: (b: Record<string, BinSpec | null>) => void }) {
+  const binnable = keys.map((k) => meta.columns.find((c) => c.id === k)).filter((c) => c && ["int", "float", "date"].includes(c.kind)) as TableMeta["columns"];
+  if (!binnable.length) return null;
+  const set = (id: string, b: BinSpec | null) => setBins({ ...bins, [id]: b });
+  return (
+    <div className="field">
+      <label>Group numbers in ranges, dates in periods</label>
+      {binnable.map((c) => {
+        const b = bins[c.id] ?? null;
+        const mode = !b ? "each" : b.period ? b.period : b.width ? "width" : "count";
+        return (
+          <div key={c.id} style={{ display: "grid", gridTemplateColumns: "1fr 1fr 110px", gap: 6, marginBottom: 6, alignItems: "center" }}>
+            <span className="tk-column mono small">[{c.name}]</span>
+            <select
+              className="input"
+              value={mode}
+              onChange={(e) => {
+                const v = e.target.value;
+                set(c.id, v === "each" ? null : v === "width" ? { width: b?.width ?? 10 } : v === "count" ? { count: b?.count ?? 10 } : { period: v });
+              }}
+            >
+              <option value="each">each value</option>
+              {c.kind !== "date" ? (
+                <>
+                  <option value="width">ranges of a width</option>
+                  <option value="count">about N equal ranges</option>
+                </>
+              ) : (
+                ["day", "week", "month", "quarter", "year"].map((p) => (
+                  <option key={p} value={p}>
+                    by {p}
+                  </option>
+                ))
+              )}
+            </select>
+            {mode === "width" && (
+              <input className="input num" type="number" min={0} step="any" value={b!.width} onChange={(e) => set(c.id, { width: Math.max(1e-9, +e.target.value || 1) })} title="Range width" />
+            )}
+            {mode === "count" && (
+              <input className="input num" type="number" min={1} max={200} value={b!.count} onChange={(e) => set(c.id, { count: Math.max(1, Math.floor(+e.target.value || 10)) })} title="About how many ranges" />
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }
 
