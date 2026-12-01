@@ -354,15 +354,115 @@ def iman_conover(df, cols, corr, rng):
     return out
 
 
+FIT_FAMILIES = ("normal", "lognormal", "gamma", "weibull", "exponential", "uniform", "triangular", "beta",
+                "poisson", "negbinomial", "geometric", "bernoulli")
+
+
+def fit_one(x, family):
+    """Maximum-likelihood parameters of a family for the values x (method of moments for the
+    negative binomial), in SpreadTables' parameter order; raises ValueError when the family
+    cannot describe these values."""
+    from scipy import stats
+    x = np.asarray(x, dtype="float64")
+    whole = np.all(np.equal(np.mod(x, 1), 0))
+    if family == "normal":
+        return [float(x.mean()), float(x.std())]
+    if family == "lognormal":
+        if (x <= 0).any():
+            raise ValueError("needs values above 0")
+        lx = np.log(x)
+        return [float(lx.mean()), float(lx.std())]
+    if family in ("gamma", "weibull", "exponential"):
+        if (x <= 0).any():
+            raise ValueError("needs values above 0")
+        if family == "exponential":
+            return [float(1 / x.mean())]
+        dist = stats.gamma if family == "gamma" else stats.weibull_min
+        shape, _loc, scale = dist.fit(x, floc=0)
+        return [float(shape), float(scale)]
+    if family == "uniform":
+        return [float(x.min()), float(x.max())]
+    if family == "triangular":
+        c, loc, scale = stats.triang.fit(x)
+        return [float(loc), float(loc + c * scale), float(loc + scale)]
+    if family == "beta":
+        if (x <= 0).any() or (x >= 1).any():
+            raise ValueError("needs values between 0 and 1")
+        a, b, _loc, _scale = stats.beta.fit(x, floc=0, fscale=1)
+        return [float(a), float(b)]
+    if not whole or (x < 0).any():
+        raise ValueError("needs whole numbers from 0")
+    if family == "poisson":
+        return [float(x.mean())]
+    if family == "geometric":
+        if (x < 1).any():
+            raise ValueError("needs whole numbers from 1")
+        return [float(1 / x.mean())]
+    if family == "bernoulli":
+        if not np.isin(x, (0, 1)).all():
+            raise ValueError("needs 0 and 1 only")
+        return [float(x.mean())]
+    if family == "negbinomial":
+        m, v = x.mean(), x.var()
+        if v <= m:
+            raise ValueError("needs a variance above the mean")
+        return [float(m * m / (v - m)), float(m / v)]
+    raise ValueError(f"cannot fit {family}")
+
+
+def fit_table(df, cols, families, by=None):
+    """One row per column, family (and group): fitted parameters, log-likelihood, AIC, a
+    Kolmogorov-Smirnov test (continuous families) and the Sample-table draw that matches;
+    sorted by column and AIC, the best family of each marked."""
+    from scipy import stats
+    names = {"normal": ("mean", "sd"), "lognormal": ("meanlog", "sdlog"), "gamma": ("shape", "scale"),
+             "weibull": ("shape", "scale"), "exponential": ("rate",), "uniform": ("low", "high"),
+             "triangular": ("low", "mode", "high"), "beta": ("a", "b"), "poisson": ("rate",),
+             "negbinomial": ("successes", "p"), "geometric": ("p",), "bernoulli": ("p",)}
+    discrete = {"poisson", "negbinomial", "geometric", "bernoulli"}
+    groups = [(None, df)] if by is None else list(df.groupby(by, dropna=False, sort=True))
+    rows = []
+    for g, sub in groups:
+        for col in cols:
+            x = pd.to_numeric(sub[col], errors="coerce").dropna().to_numpy(dtype="float64")
+            for fam in families:
+                row = {"column": col, **({by: g} if by is not None else {}), "family": fam, "n": len(x)}
+                try:
+                    if len(x) < 3:
+                        raise ValueError("needs at least 3 values")
+                    p = fit_one(x, fam)
+                    d = frozen(fam, *p)
+                    ll = float(np.sum(d.logpmf(x) if fam in discrete else d.logpdf(x)))
+                    if not np.isfinite(ll):
+                        raise ValueError("does not cover every value")
+                    row.update(dict(zip(names[fam], p)))
+                    row["loglik"] = ll
+                    row["aic"] = 2 * len(p) - 2 * ll
+                    row["ks_p"] = float(stats.kstest(x, d.cdf).pvalue) if fam not in discrete else np.nan
+                    row["draw"] = fam.upper() + "(" + ", ".join(f"{v:.4g}" for v in p) + ")"
+                    row["note"] = None
+                except (ValueError, FloatingPointError, RuntimeError) as e:
+                    row.update(loglik=np.nan, aic=np.nan, ks_p=np.nan, draw=None, note=str(e))
+                rows.append(row)
+    out = pd.DataFrame(rows)
+    keys = ["column"] + ([by] if by is not None else [])
+    out = out.sort_values(keys + ["aic"], na_position="last", kind="stable").reset_index(drop=True)
+    out.insert(len(keys) + 1, "best", out.groupby(keys, dropna=False)["aic"].transform("min").eq(out["aic"]))
+    params = [n for f in families for n in names[f]]
+    lead = keys + ["family", "best", "n"]
+    tail = ["loglik", "aic", "ks_p", "draw", "note"]
+    return out[lead + list(dict.fromkeys(params)) + tail]
+
+
 HELPERS = {"flat_columns": flat_columns, "summary": summary, "to_bool": to_bool, "single_value": single_value,
            "is_true": is_true, "tidy": tidy, "scan": scan, "cell": cell, "unaccent": unaccent, "re_sub": re_sub, "number": number,
            "lump": lump, "lump_min": lump_min, "near_duplicates": near_duplicates, "breaks_rules": breaks_rules,
            "nice_width": nice_width, "bin_start": bin_start, "frozen": frozen, "_like": _like, "dist_pdf": dist_pdf,
            "dist_cdf": dist_cdf, "dist_quantile": dist_quantile, "draw": draw, "draw_choice": draw_choice,
-           "resample_rows": resample_rows, "iman_conover": iman_conover}
+           "resample_rows": resample_rows, "iman_conover": iman_conover, "fit_one": fit_one, "fit_table": fit_table}
 
 # helpers that call other helpers: the exported script copies those too
 NEEDS = {"scan": {"tidy"}, "dist_pdf": {"frozen", "_like"}, "dist_cdf": {"frozen", "_like"},
-         "dist_quantile": {"frozen", "_like"}, "draw": {"frozen"}}
+         "dist_quantile": {"frozen", "_like"}, "draw": {"frozen"}, "fit_table": {"fit_one", "frozen"}}
 
 _ = np  # keep numpy imported for helpers that may need it

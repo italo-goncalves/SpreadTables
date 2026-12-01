@@ -26,6 +26,7 @@ export type DialogState =
   | { kind: "neardup"; card: string }
   | { kind: "sample"; card?: string; source?: string }
   | { kind: "simulation"; card?: string; driver?: string }
+  | { kind: "fit"; card: string; col?: string }
   | { kind: "functions"; fn?: string | null }
   | { kind: "solver"; objective?: { card: string; value: string }; solver?: string }
   | null;

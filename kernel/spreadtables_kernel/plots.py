@@ -22,6 +22,61 @@ def _val(v):
     return E.jsonable(v)
 
 
+def fit_plot_data(board: Board, t, spec: dict, mark: str) -> dict:
+    """A fit table's plots (SPEC 17.8): the histogram with the best fitted densities, or a
+    Q–Q plot of the best family. With groups, the first group (or spec["group"])."""
+    from scipy import stats  # noqa: F401 - the distributions below
+    from .helpers import frozen
+    r = t.origin["recipe"]
+    src = board.table(r["inputs"][0])
+    fits = t.df
+    cols = list(dict.fromkeys(fits["column"].tolist()))
+    colname = spec.get("fitcol") if spec.get("fitcol") in cols else cols[0]
+    by = src.cols.name(r["by"]) if r.get("by") else None
+    sel = fits["column"] == colname
+    data = src.df
+    title = colname
+    if by is not None:
+        groups = list(dict.fromkeys(fits.loc[sel, by].tolist()))
+        g = spec.get("group") if spec.get("group") in groups else groups[0]
+        sel &= fits[by] == g
+        data = data[data[by] == g]
+        title = f"{colname} ({by} = {g})"
+    x = pd.to_numeric(data[colname], errors="coerce").dropna().to_numpy(dtype="float64")
+    ok = fits[sel & fits["draw"].notna()]
+    names = {"normal": ("mean", "sd"), "lognormal": ("meanlog", "sdlog"), "gamma": ("shape", "scale"),
+             "weibull": ("shape", "scale"), "exponential": ("rate",), "uniform": ("low", "high"),
+             "triangular": ("low", "mode", "high"), "beta": ("a", "b"), "poisson": ("rate",),
+             "negbinomial": ("successes", "p"), "geometric": ("p",), "bernoulli": ("p",)}
+    discrete = {"poisson", "negbinomial", "geometric", "bernoulli"}
+    if not len(x) or not len(ok):
+        raise CommandError("Nothing was fitted to plot for this column.")
+    best = ok.head(3)
+    dists = [(row["family"], frozen(row["family"], *[row[n] for n in names[row["family"]]])) for _, row in best.iterrows()]
+    if mark == "qq":
+        fam, d = dists[0]
+        xs = np.sort(x)
+        q = d.ppf((np.arange(1, len(xs) + 1) - 0.5) / len(xs))
+        rows = [{"x": float(a), "y": float(b)} for a, b in zip(q, xs) if np.isfinite(a)]
+        return {"mark": "qq", "rows": rows, "fields": {"x": {"title": f"{fam} quantiles", "kind": "float"},
+                                                       "y": {"title": title, "kind": "float"}},
+                "family": fam, "total": len(xs), "sampled": None, "series": []}
+    edges = np.histogram_bin_edges(x, bins=int(spec.get("bins") or 30))
+    dens, _ = np.histogram(x, bins=edges, density=True)
+    bars = [{"x0": float(edges[i]), "x1": float(edges[i + 1]), "density": float(dens[i])} for i in range(len(dens))]
+    grid = np.linspace(edges[0], edges[-1], 200)
+    curves = []
+    for fam, d in dists:
+        if fam in discrete:
+            ks = np.arange(np.floor(edges[0]), np.ceil(edges[-1]) + 1)
+            curves += [{"x": float(k), "y": float(d.pmf(k)), "family": fam} for k in ks]
+        else:
+            curves += [{"x": float(a), "y": float(b), "family": fam} for a, b in zip(grid, d.pdf(grid))
+                       if np.isfinite(b)]
+    return {"mark": "fit", "rows": bars, "curves": curves, "families": [f for f, _ in dists],
+            "fields": {"x": {"title": title, "kind": "float"}}, "total": len(x), "sampled": None, "series": []}
+
+
 def plot_data(board: Board, card: str) -> dict:
     p = board.card(card)
     if not isinstance(p, PlotCard):
@@ -31,6 +86,10 @@ def plot_data(board: Board, card: str) -> dict:
     t = board.table(p.input)
     spec = p.spec
     mark = spec.get("mark", "point")
+    if mark in ("fit", "qq"):
+        if not (t.derived and t.origin["recipe"].get("op") == "fit"):
+            raise CommandError("Fitted-density and Q–Q plots show a fit table (Fit distributions…).")
+        return fit_plot_data(board, t, spec, mark)
     if mark not in MARKS:
         raise CommandError(f"Unknown mark {mark}.")
     ids = t.cols.ids()

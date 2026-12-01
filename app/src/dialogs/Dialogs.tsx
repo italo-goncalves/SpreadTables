@@ -12,6 +12,7 @@ import { FunctionHelpDialog } from "../formula/FunctionHelp";
 import { CleanDialog, NearDuplicatesDialog } from "./Clean";
 import { SampleDialog } from "./Sample";
 import { SimulationDialog } from "./Simulation";
+import { FitDialog } from "./Fit";
 import { basename } from "../paths";
 import { CopyCalcDialog, FunctionsDialog, NewTableDialog, SolverDialog, ValidationDialog } from "./Tools";
 import { forget, keepCol, keepCols, recall, remember, useRemembered } from "../remember";
@@ -1291,6 +1292,8 @@ export function Dialogs() {
       return <CopyCalcDialog card={d.card} />;
     case "clean":
       return <CleanDialog card={d.card} col={d.col} tab={d.tab} />;
+    case "fit":
+      return <FitDialog card={d.card} col={d.col} />;
     case "simulation":
       return <SimulationDialog card={d.card} driver={d.driver} />;
     case "sample":
