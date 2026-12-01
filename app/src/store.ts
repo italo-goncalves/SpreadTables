@@ -22,6 +22,8 @@ export type DialogState =
   | { kind: "copycalc"; card: string }
   | { kind: "fnhelp"; focus?: string; back?: DialogState }
   | { kind: "validation"; card: string; cols: string[] }
+  | { kind: "clean"; card: string; col: string; tab?: "tidy" | "similar" | "regroup" | "split" | "merge" }
+  | { kind: "neardup"; card: string }
   | { kind: "functions"; fn?: string | null }
   | { kind: "solver"; objective?: { card: string; value: string }; solver?: string }
   | null;

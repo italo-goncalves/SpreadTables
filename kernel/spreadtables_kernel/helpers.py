@@ -129,7 +129,94 @@ def cell(df, key_col, key, col):
     return hit.iloc[0] if len(hit) else pd.NA
 
 
+def unaccent(x):
+    """Text without accents (é -> e), other characters kept; a column or one value."""
+    import unicodedata
+
+    def one(v):
+        if not isinstance(v, str):
+            return v
+        return "".join(ch for ch in unicodedata.normalize("NFKD", v) if not unicodedata.combining(ch))
+    return x.map(one) if isinstance(x, pd.Series) else one(x)
+
+
+def number(x):
+    """Text read as a number, missing where it is not one; a column or one value."""
+    if isinstance(x, pd.Series):
+        return pd.to_numeric(x.astype("str").str.strip().where(x.notna()), errors="coerce")
+    try:
+        return float(str(x).strip())
+    except (TypeError, ValueError):
+        return pd.NA
+
+
+def re_sub(x, pattern, replacement):
+    """Regular-expression replace on a column or one value."""
+    import re
+    if isinstance(x, pd.Series):
+        return x.str.replace(pattern, replacement, regex=True)
+    return x if not isinstance(x, str) else re.sub(pattern, replacement, x)
+
+
+def lump(s, keep, other="Other"):
+    """Categories outside the `keep` most frequent (keep >= 1), or under that share of the rows
+    (0 < keep < 1), become `other`; missing values stay missing."""
+    counts = s.value_counts(dropna=True)
+    if keep >= 1:
+        kept = counts.index[: int(keep)]
+    else:
+        kept = counts.index[counts / max(1, s.notna().sum()) >= keep]
+    return s.where(s.isna() | s.isin(kept), other)
+
+
+def lump_min(s, n, other="Other"):
+    """Categories with fewer than n rows become `other`; missing values stay missing."""
+    counts = s.value_counts(dropna=True)
+    return s.where(s.isna() | s.isin(counts.index[counts >= n]), other)
+
+
+def near_duplicates(df, cols):
+    """True for each row that repeats an earlier row in these columns once text is compared
+    without case, accents, punctuation or extra spaces."""
+    import re
+    import unicodedata
+
+    def key(v):
+        if not isinstance(v, str):
+            return v
+        v = "".join(ch for ch in unicodedata.normalize("NFKD", v) if not unicodedata.combining(ch))
+        return re.sub(r"[\W_]+", " ", v.lower()).strip()
+    folded = pd.DataFrame({c: df[c].map(key) if df[c].dtype == object or pd.api.types.is_string_dtype(df[c])
+                           else df[c] for c in cols})
+    return folded.duplicated(keep="first")
+
+
+def breaks_rules(df, rules):
+    """True for each row with a value its column's validation rule does not allow. rules:
+    {column: {"values": [...], "min": x, "max": y, "required": bool}}."""
+    bad = pd.Series(False, index=df.index)
+    for col, r in rules.items():
+        s = df[col]
+        empty = s.isna() | (s.astype("str").str.strip() == "")
+        if r.get("required"):
+            bad |= empty
+        if r.get("values") is not None:
+            allowed = {str(v).strip().lower() for v in r["values"]}
+            bad |= ~empty & ~s.astype("str").str.strip().str.lower().isin(allowed)
+        if r.get("min") is not None or r.get("max") is not None:
+            x = pd.to_datetime(s, errors="coerce") if pd.api.types.is_datetime64_any_dtype(s) else \
+                pd.to_numeric(s, errors="coerce")
+            lo = pd.Timestamp(r["min"]) if r.get("min") is not None and pd.api.types.is_datetime64_any_dtype(s) else r.get("min")
+            hi = pd.Timestamp(r["max"]) if r.get("max") is not None and pd.api.types.is_datetime64_any_dtype(s) else r.get("max")
+            if lo is not None:
+                bad |= (x < lo).fillna(False)
+            if hi is not None:
+                bad |= (x > hi).fillna(False)
+    return bad
+
+
 HELPERS = {"flat_columns": flat_columns, "summary": summary, "to_bool": to_bool, "single_value": single_value,
-           "is_true": is_true, "tidy": tidy, "scan": scan, "cell": cell}
+           "is_true": is_true, "tidy": tidy, "scan": scan, "cell": cell, "unaccent": unaccent, "re_sub": re_sub, "number": number,
+           "lump": lump, "lump_min": lump_min, "near_duplicates": near_duplicates, "breaks_rules": breaks_rules}
 
 _ = np  # keep numpy imported for helpers that may need it

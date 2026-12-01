@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 from . import calctable as CT
+from . import cleaning as CL
 from . import edits as E
 from . import formula as F
 from . import names as N
@@ -153,11 +154,20 @@ class TableCard(Card):
                 d |= F.references(r["ast"])[1]
         if self.derived and self.origin["recipe"].get("rows", {}).get("ast"):
             d |= F.references(self.origin["recipe"]["rows"]["ast"])[1]
+        for st in self.clean_steps():
+            if st.get("ast"):
+                d |= F.references(st["ast"])[1]
         for ov in self.overrides():
             if ov.get("ast"):
                 d |= F.references(ov["ast"])[1]
         d.discard(self.id)
         return d
+
+    def clean_steps(self) -> list[dict]:
+        """The steps of a Cleaned table (empty for any other table)."""
+        if self.derived and self.origin["recipe"].get("op") == "clean":
+            return self.origin["recipe"].setdefault("steps", [])
+        return []
 
     def overrides(self) -> list[dict]:
         return self.calc["cells"] if self.calc else []
@@ -369,7 +379,7 @@ class Board:
             cols = {}
             for i, n in card.cols.pairs:
                 if i == upto_col and not card.calc:
-                    break
+                    continue   # any other column: loops are refused when the board orders its formulas
                 cols[n] = i
         return F.Scope(cols=cols, board=self.lookup_board, table_cols=self.table_col_names,
                        own_card=card.id if card is not None else None, own=own, rows=self.calc_rows)
@@ -509,6 +519,8 @@ class Board:
                 rows = c.origin["recipe"].get("rows")
                 if rows and rows.get("ast"):
                     d |= {x for x in self._ast_deps(rows["ast"], None) if x[1] != cid}
+                for st in c.clean_steps():
+                    d |= {x for x in self._ast_deps(st.get("ast"), None) if x[1] != cid}
                 return d
             return set()
         if kind == "ct":
@@ -686,6 +698,11 @@ class Board:
 
                 def colname(card_id, col_id):
                     return self.cards[card_id].cols.name(col_id)
+                if recipe["op"] == "clean":
+                    src = self.cards[recipe["inputs"][0]]
+                    out, code, used, reports = CL.run(self, src, recipe.get("steps", []), src.df)
+                    recipe = {**recipe, "_clean": (out, code, used)}
+                    c.clean_report = reports
                 if recipe["op"] == "view" and recipe.get("rows", {}).get("ast"):
                     src = self.cards[recipe["inputs"][0]]
                     recipe = {**recipe, "_rows": self._row_filter_mask(src, recipe["rows"]["ast"], "{in0}")}
@@ -713,8 +730,9 @@ class Board:
         cols = c.edited_cols.copy()
         for f in c.formulas:
             f["error"] = None
-            cols.pairs.append((f["col"], f["name"]))
             df[f["name"]] = pd.Series(pd.NA, index=df.index, dtype="object")
+        cols.pairs = _place_formulas(cols.pairs, c.formulas)
+        df = df[[n for _, n in cols.pairs]]
         c.df, c.cols = df, cols
 
     def _compute_formula(self, c: TableCard, col: str) -> None:
@@ -1645,7 +1663,7 @@ class Board:
         src = self.cards[inputs[0]]
         default = {"pivot": "pivot", "melt": "long", "group_by": "grouped", "join": "joined",
                    "concat": "stacked", "transpose": "transposed", "dedupe": "unique", "view": "view",
-                   "summary": "summary"}[op]
+                   "summary": "summary", "clean": "cleaned"}[op]
         nm = name or f"{src.name} {default}"
         if op == "join":
             nm = name or f"{src.name} + {self.cards[inputs[1]].name}"
@@ -1731,6 +1749,10 @@ class Board:
         if c.calc and len(c.df) * (len(c.cols.pairs) + 1) > CT.MAX_CELLS:
             raise CommandError(f"A calc table holds at most {CT.MAX_CELLS:,} cells.")
         f = {"col": cid, "name": name, "ast": ast, "text": text}
+        if after is not None:
+            if after not in c.cols.ids():
+                raise CommandError("The column to place it after no longer exists.")
+            f["after"] = after
         c.formulas.append(f)
         self._check_loops()
         self.mark_dirty(card)
@@ -1820,6 +1842,184 @@ class Board:
         c.values = [v for v in c.values if v["id"] != value]
         self.mark_dirty(card)
         return {"warning": f"Used by {', '.join(users)}" if users else None}
+
+    # -- cleaning (SPEC 17.3, docs/adr/0004)
+
+    def cleaned_of(self, card: str) -> TableCard | None:
+        """The first Cleaned table made from this table."""
+        for c in self.cards.values():
+            if isinstance(c, TableCard) and c.derived and c.origin["recipe"].get("op") == "clean" \
+                    and c.origin["recipe"]["inputs"] == [card]:
+                return c
+        return None
+
+    def _clean_target(self, card: str, dest: str, name: str | None = None) -> tuple[str, TableCard | None]:
+        """("this", None) or ("cleaned", the Cleaned table to add steps to)."""
+        c = self.table(card)
+        is_clean = c.derived and c.origin["recipe"].get("op") == "clean"
+        if dest == "auto":
+            dest = "cleaned" if is_clean or self.cleaned_of(card) else "this"
+        if dest == "this" and not is_clean:
+            return "this", None
+        if is_clean and dest in ("this", "cleaned"):
+            return "cleaned", c
+        if dest == "cleaned" and self.cleaned_of(card):
+            return "cleaned", self.cleaned_of(card)
+        out = self._derive("clean", [card], {"steps": []}, name)
+        return "cleaned", self.cards[out["card"]]
+
+    def _add_step(self, t: TableCard, step: dict) -> None:
+        self.touch(t.id)
+        steps = t.clean_steps()
+        if step["kind"] == "column":
+            names = list(t.df.columns) if t.df is not None else []
+            step["ast"] = CL.parse_step(self, step["text"], names + [step["name"]],
+                                        step["name"] if step.get("replace") else None)
+        steps.append(step)
+        t.edited = None
+        self._check_loops()
+        self.mark_dirty(t.id)
+        self.recompute(only_upto=t.id)
+
+    def cmd_clean_column(self, card: str, col: str, text: str, name: str | None = None, dest: str = "auto",
+                         replace: bool = True) -> dict:
+        """A cleaned version of a column, never changing the column itself: a formula column
+        right after it ("this"), or a step of a Cleaned table ("cleaned": the existing one,
+        or "new"), which replaces the column there unless `replace` is false."""
+        c = self.table(card)
+        if col not in c.cols.ids():
+            raise CommandError("That column no longer exists.")
+        cname = c.cols.name(col)
+        where, t = self._clean_target(card, dest)
+        if where == "this":
+            new = name or N.unique(f"{cname} clean", c.cols.names())
+            return {"card": card, **self.cmd_add_formula_column(card, new, text, after=col)}
+        if t is not c:
+            # the formula was written against this table; the Cleaned table has the same columns
+            pass
+        step = {"kind": "column", "name": cname if replace and not name else (name or f"{cname} clean"),
+                "text": text, "replace": bool(replace and (not name or name == cname)), "after": cname,
+                "enabled": True}
+        self._add_step(t, step)
+        return {"card": t.id}
+
+    def cmd_clean_rows(self, card: str, what: str, cols: list[str] | None = None, keep: str = "good",
+                       dest: str = "auto") -> dict:
+        """Remove near-duplicate rows, or rows breaking a validation rule (keep "bad": only
+        those), as a step of a Cleaned table."""
+        c = self.table(card)
+        if what not in ("near_duplicates", "invalid"):
+            raise CommandError(f"Unknown row step {what}.")
+        if dest == "this":
+            dest = "auto"
+        where, t = self._clean_target(card, "new" if keep == "bad" else ("cleaned" if dest == "auto" else dest),
+                                      N.unique(f"{c.name} rule breaks", self.board_names()) if keep == "bad" else None)
+        names = [c.cols.name(x) for x in (cols or [])]
+        step = {"kind": "rows", "what": what, "cols": names, "keep": keep, "enabled": True}
+        self._add_step(t, step)
+        return {"card": t.id}
+
+    def _clean_table(self, card: str) -> TableCard:
+        c = self.table(card)
+        if not (c.derived and c.origin["recipe"].get("op") == "clean"):
+            raise CommandError(f"“{c.name}” is not a Cleaned table.")
+        return c
+
+    def cmd_edit_clean_step(self, card: str, index: int, text: str | None = None, name: str | None = None,
+                            enabled: bool | None = None, replace: bool | None = None) -> dict:
+        t = self._clean_table(card)
+        steps = t.clean_steps()
+        if not 0 <= index < len(steps):
+            raise CommandError("That step no longer exists.")
+        self.touch(card)
+        st = steps[index]
+        if enabled is not None:
+            st["enabled"] = bool(enabled)
+        if name is not None and st["kind"] == "column":
+            st["name"] = name
+        if replace is not None and st["kind"] == "column":
+            st["replace"] = bool(replace)
+        if text is not None and st["kind"] == "column":
+            src = self.cards[t.origin["recipe"]["inputs"][0]]
+            st["ast"] = CL.parse_step(self, text, list(src.df.columns) + [s.get("name") for s in steps
+                                                                          if s["kind"] == "column"],
+                                      st["name"] if st.get("replace") else None)
+            st["text"] = text
+        t.edited = None
+        self._check_loops()
+        self.mark_dirty(card)
+        return {}
+
+    def cmd_move_clean_step(self, card: str, index: int, to: int) -> dict:
+        t = self._clean_table(card)
+        steps = t.clean_steps()
+        if not (0 <= index < len(steps) and 0 <= to < len(steps)):
+            raise CommandError("That step no longer exists.")
+        self.touch(card)
+        steps.insert(to, steps.pop(index))
+        t.edited = None
+        self.mark_dirty(card)
+        return {}
+
+    def cmd_delete_clean_step(self, card: str, index: int) -> dict:
+        t = self._clean_table(card)
+        steps = t.clean_steps()
+        if not 0 <= index < len(steps):
+            raise CommandError("That step no longer exists.")
+        self.touch(card)
+        steps.pop(index)
+        t.edited = None
+        self.mark_dirty(card)
+        return {}
+
+    def cmd_map_values(self, card: str, col: str, groups: list[dict], dest: str = "auto",
+                       map_name: str | None = None) -> dict:
+        """Give the values of each group one spelling (Similar values, or chosen categories
+        merged): a Mapping table (from, to) and a cleaned column that looks values up in it."""
+        c = self.table(card)
+        if col not in c.cols.ids():
+            raise CommandError("That column no longer exists.")
+        cname = c.cols.name(col)
+        pairs: dict[str, str] = {}
+        for g in groups:
+            to = str(g["to"])
+            for v in g["values"]:
+                v = str(v["value"] if isinstance(v, dict) else v)
+                if v != to:
+                    pairs[v] = to
+        if not pairs:
+            raise CommandError("Choose at least one value to change.")
+        # every value of the column, the unchanged ones mapped to themselves, so values the
+        # mapping does not cover are the new ones (after a Reload, say)
+        distinct = [str(v) for v in c.df[cname].dropna().astype(str).value_counts().index]
+        if len(distinct) <= 100_000:
+            pairs = {v: pairs.get(v, v) for v in distinct} | pairs
+        mname = N.unique(map_name or f"{cname} map", self.board_names())
+        # an ordinary table, not a calc table: keys may differ only by case ("gentoo", "Gentoo")
+        m = self.cmd_new_table(name=mname, rows=len(pairs),
+                               columns=[{"name": "from", "kind": "text"}, {"name": "to", "kind": "text"}],
+                               data={"from": list(pairs), "to": list(pairs.values())})["card"]
+        mt = self.cards[m]
+        mt.x, mt.y = c.x - 0, c.y + c.h + 60
+        self.recompute(only_upto=m)
+        ref = N.quote_board(mname, F.FUNCTION_NAMES)
+        text = f"=LOOKUP({N.quote_column(cname)}, {ref}[from], {ref}[to]) ?? {N.quote_column(cname)}"
+        out = self.cmd_clean_column(card, col, text, dest=dest)
+        return {**out, "map": m}
+
+    def cmd_add_to_mapping(self, card: str, values: list[str]) -> dict:
+        """Add values to a Mapping table, each mapped to itself until changed."""
+        t = self._source(card)
+        names = t.edited_cols.names()
+        have = {str(v) for v in t.edited[names[0]].dropna()}
+        new = [str(v) for v in values if str(v) not in have]
+        if not new:
+            return {"added": 0}
+        n = len(t.edited)
+        labels = self.cmd_insert_rows(card, pos=n, count=len(new))["labels"]
+        ids = t.edited_cols.ids()
+        self.cmd_paste_block(card, rows=labels, cols=ids[:2], values=[[v, v] for v in new])
+        return {"added": len(new)}
 
     # -- calc tables (SPEC 8.3)
 
@@ -2351,6 +2551,11 @@ class Board:
                                      "width": c.view.get("widths", {}).get(i)})
                 if c.calc:
                     d["calc"] = self.calc_meta(c)
+                if c.clean_steps() or (c.derived and c.origin["recipe"].get("op") == "clean"):
+                    reports = getattr(c, "clean_report", [])
+                    d["clean"] = [{**{k: v for k, v in st.items() if k != "ast"},
+                                   **(reports[i] if i < len(reports) else {})}
+                                  for i, st in enumerate(c.clean_steps())]
                 d.update(origin={k: v for k, v in c.origin.items() if k != "detached_from"},
                          derived=c.derived, frozen=c.frozen,
                          nrows=0 if c.df is None else len(c.df),
@@ -2400,6 +2605,29 @@ class Board:
                         "revertable": E.invert(e) is not None, "t": e.get("t")})
             del df_dummy
         return out
+
+
+def _place_formulas(pairs: list[tuple[str, str]], formulas: list[dict]) -> list[tuple[str, str]]:
+    """Columns in display order: formula columns placed after the column they name in
+    "after" (another formula column too), the rest at the end in the order they were made."""
+    out = list(pairs)
+    todo = list(formulas)
+    while todo:
+        placed = False
+        for f in list(todo):
+            ids = [i for i, _ in out]
+            if f.get("after") in ids:
+                k = ids.index(f["after"]) + 1
+                while k < len(out) and any(g["col"] == out[k][0] and g.get("after") == f["after"] for g in formulas
+                                           if g is not f and formulas.index(g) < formulas.index(f)):
+                    k += 1   # several placed after one column keep the order they were made in
+                out.insert(k, (f["col"], f["name"]))
+                todo.remove(f)
+                placed = True
+        if not placed:
+            out += [(f["col"], f["name"]) for f in todo]
+            break
+    return out
 
 
 def _advance_cols(cols: Columns, e: dict) -> None:

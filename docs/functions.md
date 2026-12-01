@@ -49,6 +49,11 @@ Columns are written in brackets (`[price]`), other tables and calc values by nam
 | `REPLACE(text, old, new)` | The text with every `old` replaced by `new`. | `=REPLACE([phone], "-", "")` |
 | `SPLIT(text, separator, n)` | Piece number n (the first is 1) of the text cut at each separator. | `=SPLIT([full name], " ", 1)` |
 | `TEXT(x)` | x as text, for example a number to join with words. | `=TEXT([year]) & "-Q1"` |
+| `SQUISH(text)` | The text without spaces at the start and end, and with every run of spaces inside made one space. | `=SQUISH([address])` |
+| `PROPER(text)` | The text with each word capitalised. | `=PROPER(LOWER([name]))` |
+| `UNACCENT(text)` | The text without accents (é becomes e); other characters are kept. | `=UNACCENT([city])` |
+| `NUMBER(text)` | The text read as a number; missing where it is not one. | `=NUMBER(REPLACE([length], ",", "."))` |
+| `REGEXREPLACE(text, pattern, replacement)` | The text with every match of a regular expression replaced; `\1` in the replacement is the first group. | `=REGEXREPLACE([phone], "[^0-9]", "")` |
 
 ## Dates
 
@@ -94,6 +99,8 @@ Columns are written in brackets (`[price]`), other tables and calc values by nam
 | `LEAD(column, n, by=[group])` | The value n rows later (1 when left out); missing for the last rows. | `=LEAD([date]) - [date]` |
 | `ROWNUM(by=[group])` | The row's position, 1 for the first row (counted within each group with by=). | `=ROWNUM() <= 10` |
 | `PREV(own column, start, by=[group])` | Inside a formula column, that same column's value in the row before; the first row (of each group) gets `start`. For running balances and other recurrences. | `=PREV([balance], 0) + [in] - [out]` |
+| `LUMP(column, keep, other)` | The categories outside the `keep` most frequent (or, with `keep` under 1, under that share of the rows) replaced by `other` ("Other" when left out); missing values stay missing. | `=LUMP([manufacturer], 10)` |
+| `LUMPMIN(column, n, other)` | The categories with fewer than n rows replaced by `other` ("Other" when left out). | `=LUMPMIN([deck], 20, "rare")` |
 
 ## Lookup
 

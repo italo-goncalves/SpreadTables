@@ -87,6 +87,21 @@ export interface TableMeta extends CardBase {
   import_changes: string[];
   uses: Record<string, string[]>;
   calc?: CalcTableInfo; // a calc table
+  clean?: CleanStep[]; // a Cleaned table's steps, with what each changed
+}
+
+export interface CleanStep {
+  kind: "column" | "rows";
+  name?: string;
+  text?: string;
+  replace?: boolean;
+  what?: "near_duplicates" | "invalid";
+  cols?: string[];
+  keep?: "good" | "bad";
+  enabled: boolean;
+  changed: number | null;
+  removed: number | null;
+  error: string | null;
 }
 
 /** A calc table's own cells (SPEC 8.3). Rows are row labels, like the grid's row.label. */

@@ -17,5 +17,6 @@ every cleaning decision shows up as code in the exported script.
 ## Consequences
 
 - Formula columns may sit anywhere among the columns, not only after the data columns.
-- Long value mappings live in small mapping calc tables (`from`, `to`) that a lookup uses,
-  so they can be read and edited.
+- Long value mappings live in small Mapping tables (`from`, `to`) that a lookup uses, so
+  they can be read and edited. They are ordinary tables, not calc tables, because keys
+  may differ only by case.
