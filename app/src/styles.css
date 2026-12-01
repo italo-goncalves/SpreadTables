@@ -417,3 +417,4 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .find-bar .btn.toggle { height: 24px; padding: 0 7px; font-size: 11px; }
 .find-bar .btn.toggle.on { background: var(--st-orange-chip); color: var(--st-orange); }
 .notice.err { background: rgba(255, 107, 107, 0.14); }
+.toast-action { margin-left: 10px; height: 22px; }

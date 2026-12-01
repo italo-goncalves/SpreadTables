@@ -1,5 +1,5 @@
 import { kernel } from "./kernel/client";
-import { call, card, cmd, S, toast, useStore } from "./store";
+import { call, card, cmd, S, toast, undo, useStore } from "./store";
 import { basename } from "./paths";
 
 export async function pickPath(
@@ -188,6 +188,16 @@ export async function deleteCard(cardId: string) {
   if (!c) return;
   const ok = await confirmDialog(`Delete “${c.name}”?`, "You can undo this with Ctrl+Z.", "Delete");
   if (ok) await cmd("delete_card", { card: cardId });
+}
+
+/** Delete a card at once (the Delete key); a toast offers to undo it. */
+export async function deleteCardNow(cardId: string) {
+  const c = card(cardId);
+  if (!c) return;
+  const r = await cmd("delete_card", { card: cardId });
+  if (r === undefined) return;
+  useStore.setState({ selected: null, selectedCol: null });
+  toast("info", `Deleted “${c.name}”`, undefined, { label: "Undo", run: () => undo() });
 }
 
 export async function summaryStats(cardId: string) {

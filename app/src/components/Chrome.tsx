@@ -23,7 +23,7 @@ import {
 } from "../actions";
 import { isTauri } from "../kernel/client";
 import { stepUiScale, usePrefs } from "../prefs";
-import { card as getCard, cmd, redo, S, setTheme, tables, toggleStats, undo, useStore } from "../store";
+import { card as getCard, cmd, dismissToast, redo, S, setTheme, tables, toggleStats, undo, useStore } from "../store";
 import type { TableMeta } from "../types";
 import { openFind } from "./FindBar";
 import { I } from "./icons";
@@ -238,6 +238,17 @@ export function Toasts() {
       {toasts.map((t) => (
         <div key={t.id} className={`toast ${t.kind}`}>
           {t.text}
+          {t.action && (
+            <button
+              className="btn toast-action"
+              onClick={() => {
+                dismissToast(t.id);
+                t.action!.run();
+              }}
+            >
+              {t.action.label}
+            </button>
+          )}
           {t.detail && (
             <details>
               <summary>details</summary>

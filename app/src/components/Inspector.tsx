@@ -491,6 +491,8 @@ export function Inspector() {
             <span>Fit the board</span>
             <span className="k">Ctrl scroll</span>
             <span>Zoom</span>
+            <span className="k">Delete</span>
+            <span>Delete the selected card</span>
           </div>
         </div>
         <div className="insp-sec small muted" style={{ lineHeight: 1.6 }}>

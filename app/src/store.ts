@@ -27,6 +27,7 @@ export interface Toast {
   kind: "error" | "info" | "ok";
   text: string;
   detail?: string;
+  action?: { label: string; run: () => void };
 }
 
 export interface MenuState {
@@ -96,10 +97,15 @@ export const useStore = create<Store>((set) => ({
 export const S = () => useStore.getState();
 
 let toastId = 1;
-export function toast(kind: Toast["kind"], text: string, detail?: string) {
-  const t = { id: toastId++, kind, text, detail };
+export function toast(kind: Toast["kind"], text: string, detail?: string, action?: Toast["action"]) {
+  const t = { id: toastId++, kind, text, detail, action };
   useStore.setState((s) => ({ toasts: [...s.toasts.slice(-3), t] }));
-  setTimeout(() => useStore.setState((s) => ({ toasts: s.toasts.filter((x) => x.id !== t.id) })), kind === "error" ? 7000 : 3500);
+  // a toast with an action stays long enough to use it
+  setTimeout(() => dismissToast(t.id), kind === "error" ? 7000 : action ? 6000 : 3500);
+}
+
+export function dismissToast(id: number) {
+  useStore.setState((s) => ({ toasts: s.toasts.filter((x) => x.id !== id) }));
 }
 
 export function reportError(e: unknown) {

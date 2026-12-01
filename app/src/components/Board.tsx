@@ -251,6 +251,8 @@ export function Board() {
         onNodesChange={onNodesChange}
         onNodeDragStop={(_, n) => cmd("move_card", { card: n.id, x: Math.round(n.position.x), y: Math.round(n.position.y) })}
         onPaneClick={() => useStore.setState({ selected: null, selectedCol: null })}
+        // the header is a drag handle, so the card's own mousedown never sees a click there
+        onNodeClick={(_, n) => useStore.getState().selected !== n.id && useStore.setState({ selected: n.id })}
         minZoom={MIN_ZOOM}
         maxZoom={MAX_ZOOM}
         defaultViewport={{ x: 40, y: 40, zoom: 0.9 }}
