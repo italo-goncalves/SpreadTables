@@ -172,10 +172,22 @@ def simulation() -> None:
     b.command("new_plot", {"card": sim, "name": "bootstrap of the mean wait",
                            "spec": {"mark": "histogram", "x": col(b, sim, "mean_wait"), "bins": 30}})
     b.recompute()
+    # phase 8: fitted distributions, one fit per kind of eruption, and draws from the best one
+    b.command("add_formula_column", {"card": f, "name": "kind", "text": '=IF([eruptions] > 3, "long", "short")'})
+    b.recompute()
+    fits = b.command("fit_distributions", {"card": f, "cols": [c("eruptions"), c("waiting")], "by": c("kind"),
+                                           "families": ["normal", "lognormal", "gamma", "weibull"]})
+    b.recompute()
+    ft = b.cards[fits["card"]]
+    best = int(ft.df.index[ft.df["best"] & (ft.df["kind"] == "long") & (ft.df["column"] == "eruptions")][0])
+    fd = b.command("use_fit", {"card": ft.id, "row": best, "n": 2000})["card"]
+    b.recompute()
     names = {cc.name: cc for cc in b.cards.values()}
     for name, x, y in (("faithful", 40, 40), ("faithful resample", 680, 40), ("draws", 680, 480),
                        ("resampled waits", 1320, 40), ("statistics", 40, 920), ("replicates", 680, 920),
-                       ("bootstrap", 1320, 920), ("bootstrap of the mean wait", 1960, 920)):
+                       ("bootstrap", 1320, 920), ("bootstrap of the mean wait", 1960, 920),
+                       (ft.name, 40, 1400), ("faithful fitted densities", 680, 1400), ("faithful Q–Q plot", 1320, 1400),
+                       (b.cards[fd].name, 1960, 1400)):
         names[name].x, names[name].y = x, y
     save(b, "simulation.stb")
 

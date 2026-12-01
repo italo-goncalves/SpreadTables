@@ -1736,7 +1736,7 @@ class Board:
         src = self.cards[inputs[0]]
         default = {"pivot": "pivot", "melt": "long", "group_by": "grouped", "join": "joined",
                    "concat": "stacked", "transpose": "transposed", "dedupe": "unique", "view": "view",
-                   "summary": "summary", "clean": "cleaned"}[op]
+                   "summary": "summary", "clean": "cleaned", "fit": "fits"}[op]
         nm = name or f"{src.name} {default}"
         if op == "join":
             nm = name or f"{src.name} + {self.cards[inputs[1]].name}"
@@ -1886,6 +1886,50 @@ class Board:
             t._mask_cache = None
             changed.append(t.id)
         return {"cards": changed}
+
+    def cmd_fit_distributions(self, card: str, cols: list[str], families: list[str], by: str | None = None,
+                              name: str | None = None, plots: bool = True) -> dict:
+        """Fit the chosen number columns to the chosen families (SPEC 17.8): a fit table, and
+        a plot of the fitted densities over the histogram and a Q–Q plot of the best family."""
+        from .helpers import FIT_FAMILIES
+        c = self.table(card)
+        bad = [f for f in families if f not in FIT_FAMILIES]
+        if bad:
+            raise CommandError(f"Cannot fit {', '.join(bad)}; choose among {', '.join(FIT_FAMILIES)}.")
+        for x in cols:
+            if x not in c.cols.ids() or E.kind_of(c.df[c.cols.name(x)]) not in ("int", "float", "bool"):
+                raise CommandError("Fit number columns only.")
+        out = self._derive("fit", [card], {"cols": cols, "families": families, "by": by},
+                           name or f"{c.name} fits")
+        made = [out["card"]]
+        if plots:
+            ft = self.cards[out["card"]]
+            for mark, label in (("fit", "fitted densities"), ("qq", "Q–Q plot")):
+                p = self.cmd_new_plot(ft.id, spec={"mark": mark, "x": ft.cols.ids()[0], "y": [], "bins": 30},
+                                      name=N.unique(f"{c.name} {label}", self.board_names()))
+                made.append(p["card"])
+        return {"card": out["card"], "cards": made}
+
+    def cmd_use_fit(self, card: str, row: int, sample: str | None = None, n: int = 1000) -> dict:
+        """Copy one fitted distribution into a Sample table as a new column of draws (into a
+        new Sample table when none is given). The numbers are copied, not linked."""
+        c = self.table(card)
+        if not (c.derived and c.origin["recipe"].get("op") == "fit"):
+            raise CommandError("That is not a fit table.")
+        if row not in c.df.index or not c.df.at[row, "draw"]:
+            raise CommandError("That row has no fitted distribution.")
+        draw = "=" + str(c.df.at[row, "draw"])
+        name = f"{c.df.at[row, 'column']} {str(c.df.at[row, 'family'])}"
+        if sample is None:
+            return self.cmd_new_sample_table(n=n, columns=[{"name": name, "text": draw}],
+                                             name=N.unique(f"{c.name} draws", self.board_names()))
+        s = self._sample_table(sample)
+        cols = [{"name": x["name"], "text": x["text"]} for x in s.sample_columns()]
+        taken = [x["name"] for x in cols] + (list(self.cards[s.origin["recipe"]["inputs"][0]].cols.names())
+                                             if s.origin["recipe"]["inputs"] else [])
+        cols.append({"name": N.unique(name, taken), "text": draw})
+        self.cmd_edit_sample(sample, columns=cols)
+        return {"card": sample}
 
     def cmd_apply_view_as_table(self, card: str, name: str | None = None) -> dict:
         c = self.table(card)

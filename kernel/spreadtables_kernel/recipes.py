@@ -210,6 +210,18 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
             asc = [bool(a) for _, a in sort]
             out = out.sort_values(by, ascending=asc, kind="stable", na_position="last")
             code.append(f"out = out.sort_values({by!r}, ascending={asc!r}, kind='stable', na_position='last')")
+    elif op == "fit":
+        src = inputs[0]
+        cols = _names(colname, ins[0], r.get("cols", []))
+        fams = [f for f in r.get("families", []) if f in helpers.FIT_FAMILIES]
+        if not cols:
+            raise RecipeError("Choose at least one number column to fit.")
+        if not fams:
+            raise RecipeError("Choose at least one distribution.")
+        by = colname(ins[0], r["by"]) if r.get("by") else None
+        out = helpers.fit_table(src, cols, fams, by)
+        code = [f"out = fit_table({{in0}}, {cols!r}, {fams!r}, by={by!r})"]
+        helpers_used.add("fit_table")
     elif op in ("clean", "sample", "simulate"):
         # a Cleaned or Sample table: run by the board (their steps are formulas), see
         # cleaning.py and sampling.py

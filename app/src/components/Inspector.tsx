@@ -637,6 +637,33 @@ function PlotInspector({ p }: { p: PlotMeta }) {
       ))}
     </select>
   );
+  if (p.spec.mark === "fit" || p.spec.mark === "qq") {
+    // a fit table's plot: which fitted column, and which view
+    const src = getCard(t?.origin.recipe?.inputs[0]) as TableMeta | undefined;
+    const fitted = ((t?.origin.recipe?.cols as string[] | undefined) ?? []).map((id) => src?.columns.find((c) => c.id === id)?.name).filter(Boolean) as string[];
+    const spec = p.spec as PlotMeta["spec"] & { fitcol?: string };
+    return (
+      <div className="insp-sec">
+        <h4>Fitted distributions</h4>
+        <div className="field">
+          <label>Column</label>
+          <select className="input" value={spec.fitcol ?? fitted[0] ?? ""} onChange={(e) => set({ fitcol: e.target.value } as any)}>
+            {fitted.map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label>Show</label>
+          <select className="input" value={p.spec.mark} onChange={(e) => set({ mark: e.target.value })}>
+            <option value="fit">histogram with the best three densities</option>
+            <option value="qq">Q–Q plot of the best family</option>
+          </select>
+        </div>
+        {t?.origin.recipe?.by ? <div className="muted small">With groups, the plot shows the first group.</div> : null}
+      </div>
+    );
+  }
   return (
     <>
       <div className="insp-head">

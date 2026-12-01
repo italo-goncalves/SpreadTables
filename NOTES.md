@@ -487,6 +487,25 @@ terms in `GLOSSARY.md`.
 - **Sample:** the simulation board has a 500-resample bootstrap of the mean wait and the
   median eruption, with a histogram.
 
+## Phase 8: fitting distributions (2026-12-01)
+
+- **Fit distributions…** (table menu, or a number column's header menu) makes a fit table
+  (derived, op `fit`, run by the `fit_table` helper so the script makes the same table) and
+  two plots: the histogram with the best three densities, and a Q–Q plot of the best
+  family; the plot inspector picks the fitted column. With groups, the plots show the first
+  group.
+- **Fits are maximum likelihood** (scipy `fit` with the location fixed at 0 for gamma and
+  Weibull, closed forms where they exist), except the negative binomial (method of
+  moments). PERT, truncated normal, Student's t, chi-squared and binomial are not offered:
+  they need fixed bounds or counts the data cannot give. Families that cannot describe the
+  values say why ("needs values above 0"). The Kolmogorov–Smirnov p-value is approximate,
+  since the parameters come from the same data.
+- **Use in a Sample table** (a fit row's menu) copies the draw formula, numbers and all,
+  into a new or existing Sample table; it is not linked to the fit.
+- **Sample:** the simulation board fits eruption length and waiting time per kind of
+  eruption; long eruptions follow a Weibull well (KS p 0.88), while all eruptions together
+  (bimodal) fit no single family.
+
 ## Known gaps
 
 - No interrupt for long computations other than Simulations (stopped between runs); a

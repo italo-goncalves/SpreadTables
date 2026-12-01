@@ -130,6 +130,7 @@ export function tableMenu(c: TableMeta): MenuItem[] {
     { label: "Remove duplicates…", onClick: () => reshape("dedupe", c.id) },
     { label: "Remove near-duplicate rows…", onClick: () => useStore.setState({ dialog: { kind: "neardup", card: c.id } }) },
     { label: "Bootstrap resample…", onClick: () => useStore.setState({ dialog: { kind: "sample", source: c.id } }) },
+    { label: "Fit distributions…", onClick: () => useStore.setState({ dialog: { kind: "fit", card: c.id } }) },
     { label: "Simulation over these rows…", onClick: () => useStore.setState({ dialog: { kind: "simulation", driver: c.id } }) },
     ...(c.simulation
       ? ([
