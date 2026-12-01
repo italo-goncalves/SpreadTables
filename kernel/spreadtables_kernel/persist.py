@@ -49,6 +49,10 @@ def save(board: Board, path: str) -> None:
                     buf = io.BytesIO()
                     _parquet_safe(c.base).to_parquet(buf, index=True)
                     z.writestr(f"data/{c.id}/base.parquet", buf.getvalue())
+                if isinstance(c, TableCard) and c.derived and getattr(c, "sim", None):
+                    buf = io.BytesIO()
+                    _parquet_safe(c.sim["result"]).to_parquet(buf, index=True)
+                    z.writestr(f"data/{c.id}/simulation.parquet", buf.getvalue())
                 elif isinstance(c, TableCard) and c.derived and c.frozen and c.edited is not None:
                     buf = io.BytesIO()
                     _parquet_safe(c.edited).to_parquet(buf, index=True)
@@ -93,6 +97,10 @@ def load(path: str, board: Board) -> None:
                 if bp in names:
                     c.base = pd.read_parquet(io.BytesIO(z.read(bp)))
                     c.base.index.name = E.ROW
+                sp = f"data/{c.id}/simulation.parquet"
+                if sp in names and st.get("sim_info"):
+                    # version counters start again in a loaded board: taken again once it has computed
+                    c.sim = {**st["sim_info"], "result": pd.read_parquet(io.BytesIO(z.read(sp))), "versions": None}
                 fp = f"data/{c.id}/frozen.parquet"
                 if fp in names and c.frozen:
                     c.edited = pd.read_parquet(io.BytesIO(z.read(fp)))

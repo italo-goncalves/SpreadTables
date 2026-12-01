@@ -25,6 +25,7 @@ export type DialogState =
   | { kind: "clean"; card: string; col: string; tab?: "tidy" | "similar" | "regroup" | "split" | "merge" }
   | { kind: "neardup"; card: string }
   | { kind: "sample"; card?: string; source?: string }
+  | { kind: "simulation"; card?: string; driver?: string }
   | { kind: "functions"; fn?: string | null }
   | { kind: "solver"; objective?: { card: string; value: string }; solver?: string }
   | null;
@@ -67,6 +68,7 @@ interface Store {
   toasts: Toast[];
   progress: Record<string, string>;
   busy: Record<string, number>; // work in flight per card ("*": every card)
+  running: Record<string, boolean>; // Simulations running now
   selection: Selection | null;
   paletteOpen: boolean;
   theme: "dark" | "light";
@@ -95,6 +97,7 @@ export const useStore = create<Store>((set) => ({
   toasts: [],
   progress: {},
   busy: {},
+  running: {},
   selection: null,
   paletteOpen: false,
   theme: savedTheme,
