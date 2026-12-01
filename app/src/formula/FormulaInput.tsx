@@ -110,7 +110,8 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
         const tc = meta.find((c) => c.id === card);
         if (tc && tc.kind === "table") {
           const idx = col ? tc.columns.findIndex((c) => c.id === col) : -1;
-          cols = idx >= 0 ? tc.columns.slice(0, idx) : tc.columns;
+          // a calc table's cells can use every column; elsewhere a formula column sees the ones before it
+          cols = idx >= 0 && !tc.calc ? tc.columns.slice(0, idx) : tc.columns;
         }
       }
       for (const c of cols)
