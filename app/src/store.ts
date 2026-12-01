@@ -10,6 +10,7 @@ export type DialogState =
   | { kind: "formula"; card: string; col?: string }
   | { kind: "format"; card: string; col?: string }
   | { kind: "filter"; card: string; col: string; x: number; y: number }
+  | { kind: "rowfilter"; card: string }
   | { kind: "script"; text: string }
   | { kind: "files"; mode: "open" | "save" | "import" | "export" | "script"; title: string; ext?: string[]; onPick: (path: string) => void; defaultName?: string }
   | { kind: "export"; card?: string }

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import json
 import math
+import re
 from typing import Any
 
 import numpy as np
@@ -208,6 +210,114 @@ def viewport(board: Board, card: str, r0: int, r1: int, cols: list[str] | None =
     with pa.ipc.new_stream(sink, table.schema) as w:
         w.write_table(table)
     return {"card": card, "version": c.version, "r0": r0, "r1": r1, "nview": n}, sink.getvalue()
+
+
+# =============================================================================
+# Find: matching cells among the rows the view shows, in view order
+# =============================================================================
+#
+# A match is a cell whose displayed text contains the query (case-insensitive), or matches
+# it as a regular expression. Matches are kept as flat cell numbers in view order,
+# view_row * n_cols + column position, so stepping is a binary search. The search runs in
+# row chunks requested one by one, which lets the interface show progress and cancel.
+
+
+# Every character the displayed text of each kind can contain (format_series). A plain query
+# with any other character cannot match that column, so it is not formatted at all:
+# formatting numbers is most of the cost of a search.
+_DISPLAY_CHARS = {"float": set("0123456789.-+e∞−"), "int": set("0123456789-"), "bool": set("truefals"),
+                  "date": set("0123456789-: ")}
+
+
+def _cell_matches(s: pd.Series, q: str, regex: bool, digits: int) -> np.ndarray:
+    """(len(s),) bool: displayed text of each value contains q. Empty cells never match."""
+    chars = _DISPLAY_CHARS.get(E.kind_of(s))
+    if not regex and chars is not None and not set(q.lower()) <= chars:
+        return np.zeros(len(s), dtype=bool)
+    text = pd.Series(format_series(s, digits), dtype="object")
+    return text.str.contains(q, case=False, regex=regex, na=False).to_numpy(dtype=bool)
+
+
+def _find_args(board: Board, card: str, q: str, regex: bool, cols: list[str] | None, digits: int):
+    c = board.table(card)
+    if not q:
+        raise CommandError("Type something to find.")
+    if regex:
+        try:
+            re.compile(q)
+        except re.error as e:
+            raise CommandError(f"This is not a valid regular expression: {e}.") from None
+    ids = [i for i in (cols or c.cols.ids()) if i in c.cols.ids()]
+    digits = max(1, min(15, int(digits)))
+    view = c.view
+    key = (c.version, json.dumps([view.get("sort"), view.get("filters"), view.get("rows") and view["rows"]["text"]],
+                                 default=str), q, bool(regex), tuple(ids), digits)
+    return c, ids, digits, key
+
+
+def find(board: Board, card: str, q: str, regex: bool = False, cols: list[str] | None = None,
+         digits: int = 6, r0: int = 0, r1: int | None = None) -> dict:
+    """Search view rows [r0, r1). Starting at r0 = 0 forgets earlier results; later chunks
+    add to them. Returns the matches found so far and the number of view rows."""
+    c, ids, digits, key = _find_args(board, card, q, regex, cols, digits)
+    pos_all = board.view_positions(c)
+    n = len(c.df) if pos_all is None else len(pos_all)
+    r0 = max(0, int(r0))
+    r1 = n if r1 is None else max(r0, min(int(r1), n))
+    if r0 == 0 or c._find is None or c._find["key"] != key:
+        c._find = {"key": key, "parts": [], "upto": 0, "flat": None}
+    st = c._find
+    if r0 != st["upto"]:
+        raise CommandError("Find chunks must be asked for in order.")
+    pos = np.arange(r0, r1) if pos_all is None else pos_all[r0:r1]
+    sub = c.df.iloc[pos]
+    k = len(ids)
+    if k and len(pos):
+        m = np.column_stack([_cell_matches(sub[c.cols.name(i)], q, regex, digits) for i in ids])
+        st["parts"].append(np.flatnonzero(m).astype(np.int64) + r0 * k)   # (row-major: along a row, then down)
+    st["upto"] = r1
+    st["flat"] = None
+    return {"found": int(sum(len(p) for p in st["parts"])), "nview": n, "done": r1 >= n, "cols": ids}
+
+
+def find_step(board: Board, card: str, q: str, regex: bool = False, cols: list[str] | None = None,
+              digits: int = 6, row: int = -1, col: str | None = None, backward: bool = False) -> dict:
+    """The next (or previous) match after view cell (row, col), wrapping around.
+    Returns {total, index (1-based), row, col}, or {stale: True} when the table or the
+    view changed since the search, so it must run again."""
+    c, ids, _digits, key = _find_args(board, card, q, regex, cols, digits)
+    st = c._find
+    if st is None or st["key"] != key:
+        return {"stale": True}
+    if st["flat"] is None:
+        st["flat"] = np.concatenate(st["parts"]) if st["parts"] else np.zeros(0, np.int64)
+    flat, k = st["flat"], len(ids)
+    if not len(flat):
+        return {"total": 0}
+    row = int(row)
+    if col in ids:
+        here = row * k + ids.index(col)
+    else:   # the current cell is outside the searched columns: the whole row counts as ahead
+        here = row * k + (k if backward else -1)
+    if backward:
+        i = int(np.searchsorted(flat, here, side="left")) - 1
+        i = i if i >= 0 else len(flat) - 1
+    else:
+        i = int(np.searchsorted(flat, here, side="right"))
+        i = i if i < len(flat) else 0
+    f = int(flat[i])
+    return {"total": len(flat), "index": i + 1, "row": f // k, "col": ids[f % k]}
+
+
+def find_hidden(board: Board, card: str, q: str, regex: bool = False, cols: list[str] | None = None,
+                digits: int = 6) -> dict:
+    """How many matching cells are in rows the filters hide (for "no matches" messages)."""
+    c, ids, digits, _key = _find_args(board, card, q, regex, cols, digits)
+    mask, _n = board._view_mask(c)
+    if mask is None:
+        return {"hidden": 0}
+    sub = c.df[~mask]
+    return {"hidden": int(sum(_cell_matches(sub[c.cols.name(i)], q, regex, digits).sum() for i in ids))}
 
 
 # =============================================================================

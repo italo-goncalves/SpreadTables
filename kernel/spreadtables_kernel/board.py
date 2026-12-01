@@ -35,6 +35,10 @@ BLANK_DTYPES = {"text": "str", "float": "float64", "int": "Int64", "bool": "bool
 # Cards
 # =============================================================================
 
+def _row_filter_list(view: dict) -> list[dict]:
+    return [view["rows"]] if view.get("rows") else []
+
+
 class Card:
     kind = "card"
 
@@ -86,6 +90,8 @@ class TableCard(Card):
         self.helpers_used: set[str] = set()
         self._pos_cache: tuple | None = None
         self._mask_cache: tuple | None = None
+        self.row_filter_error: str | None = None
+        self._find: dict | None = None               # Find results for the current query (not saved)
         self._touched: set | None = set()
         self.fmt_cache: dict = {}
         self.summary_cache: tuple | None = None
@@ -131,9 +137,11 @@ class TableCard(Card):
         for f in self.formulas:
             if f.get("ast"):
                 d |= F.references(f["ast"])[1]
-        for r in self.view.get("formats", []):
+        for r in self.view.get("formats", []) + _row_filter_list(self.view):
             if r.get("ast"):
                 d |= F.references(r["ast"])[1]
+        if self.derived and self.origin["recipe"].get("rows", {}).get("ast"):
+            d |= F.references(self.origin["recipe"]["rows"]["ast"])[1]
         d.discard(self.id)
         return d
 
@@ -442,7 +450,11 @@ class Board:
             return set()
         if kind == "b":
             if isinstance(c, TableCard) and c.derived:
-                return {("card", i) for i in c.origin["recipe"]["inputs"]}
+                d = {("card", i) for i in c.origin["recipe"]["inputs"]}
+                rows = c.origin["recipe"].get("rows")
+                if rows and rows.get("ast"):
+                    d |= {x for x in self._ast_deps(rows["ast"], None) if x[1] != cid}
+                return d
             return set()
         if kind == "f":
             f = next((f for f in c.formulas if f["col"] == n[2]), None)
@@ -456,7 +468,7 @@ class Board:
         if isinstance(c, PlotCard) and c.input:
             d.add(("card", c.input))
         if isinstance(c, TableCard):
-            for r in c.view.get("formats", []):
+            for r in c.view.get("formats", []) + _row_filter_list(c.view):
                 d |= {x for x in self._ast_deps(r.get("ast"), None) if x[1] != cid}
         return d
 
@@ -581,7 +593,7 @@ class Board:
         formula_cols = {f["col"] for f in c.formulas}
         old_pos, old_mask = c._pos_cache, getattr(c, "_mask_cache", None)
         c._pos_cache = None
-        if touched is None or c.df is None or keys & (touched | formula_cols):
+        if touched is None or c.df is None or keys & (touched | formula_cols) or c.view.get("rows"):
             c._mask_cache = None
             return
         if old_pos is not None:
@@ -609,6 +621,9 @@ class Board:
 
                 def colname(card_id, col_id):
                     return self.cards[card_id].cols.name(col_id)
+                if recipe["op"] == "view" and recipe.get("rows", {}).get("ast"):
+                    src = self.cards[recipe["inputs"][0]]
+                    recipe = {**recipe, "_rows": self._row_filter_mask(src, recipe["rows"]["ast"], "{in0}")}
                 out, code, used = R.run(recipe, inputs, colname)
                 out = out.reset_index(drop=True)
                 out.index.name = E.ROW
@@ -1220,20 +1235,113 @@ class Board:
         c._pos_cache = None
         return {}
 
-    def cmd_clear_filter(self, card: str) -> dict:
+    def cmd_filter_from_cells(self, card: str, col: str, rows: list[int], mode: str) -> dict:
+        """Filter a column by the values of some of its cells (row labels):
+        only: keep just these values (replaces the column's filter);
+        exclude: hide these values, narrowing the column's value filter when it has one;
+        min / max: these values as the lower / upper bound, keeping the other bound."""
+        c = self.table(card)
+        if col not in c.cols.ids():
+            raise CommandError("That column no longer exists.")
+        s = c.df[c.cols.name(col)]
+        try:
+            picked = s.loc[[int(r) for r in rows]]
+        except KeyError:
+            raise CommandError("Some of those rows no longer exist.") from None
+        vals: list = []
+        for v in picked:
+            j = E.jsonable(v)
+            if j not in vals:
+                vals.append(j)
+        cur = c.view.get("filters", {}).get(col)
+        if mode == "only":
+            spec = {"kind": "values", "values": vals}
+        elif mode == "exclude":
+            if cur and cur.get("kind") == "values" and not cur.get("exclude"):
+                spec = {"kind": "values", "values": [v for v in cur["values"] if v not in vals]}
+            elif cur and cur.get("kind") == "values":
+                spec = {"kind": "values", "exclude": True, "values": cur["values"] + [v for v in vals if v not in cur["values"]]}
+            else:
+                spec = {"kind": "values", "exclude": True, "values": vals}
+        elif mode in ("min", "max"):
+            kind = E.kind_of(s)
+            if kind not in ("int", "float", "date"):
+                raise CommandError("Only number and date columns have a range.")
+            nn = picked.dropna()
+            if not len(nn):
+                raise CommandError("These cells are empty.")
+            bound = E.jsonable(nn.min() if mode == "min" else nn.max())
+            spec = dict(cur) if cur and cur.get("kind") == "range" else {"kind": "range", "min": None, "max": None}
+            spec[mode] = bound
+        else:
+            raise CommandError(f"Unknown filter mode {mode}.")
+        return self.cmd_filter(card, col, spec)
+
+    def cmd_clear_filter(self, card: str, rows: bool = False) -> dict:
+        """Clear every column filter, and the row filter too when `rows`."""
         c = self._view_change(card)
         c.view["filters"] = {}
+        if rows:
+            c.view.pop("rows", None)
         c._pos_cache = None
         return {}
+
+    def cmd_row_filter(self, card: str, text: str | None) -> dict:
+        """Set (or, with no text, remove) the table's row filter: a formula true or false per row."""
+        c = self._view_change(card)
+        if text and text.strip().lstrip("=").strip():
+            ast = self._parse_formula(text, self.scope(c))
+            c.view["rows"] = {"text": F.render(ast, self.namer(c)), "ast": ast}
+            self._check_loops()
+        else:
+            c.view.pop("rows", None)
+        c._pos_cache = None
+        c._mask_cache = None
+        self.mark_dirty(card)
+        return {}
+
+    def _row_filter_mask(self, c: TableCard, ast: dict, df_var: str = "df") -> tuple[np.ndarray, str]:
+        """(boolean mask over c.df, pandas code for it with the table called `df_var`).
+        A missing result counts as false. Raises FormulaError when the formula fails or
+        does not give true or false."""
+        own = F.reference_details(ast)[0]
+        if own - set(c.cols.ids()):
+            raise F.FormulaError("A column this row filter uses was deleted.")
+        namer = self.namer(c)
+        code, kind = F.compile_(ast, namer)
+        try:
+            val = F.evaluate(code, {**self.namespace(), "df": c.df})
+        except F.FormulaError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise F.FormulaError(F.friendly(e)) from None
+        out_code = F.compile_(ast, namer, df=df_var)[0]
+        if hasattr(val, "index"):
+            if len(val) != len(c.df) or not val.index.equals(c.df.index):
+                raise F.FormulaError("The result does not line up with this table's rows.")
+            if not pd.api.types.is_bool_dtype(val.dtype):
+                raise F.FormulaError("A row filter must be true or false for each row, for example [mpg] > 30.")
+            return val.fillna(False).to_numpy(dtype=bool), f"({out_code}).fillna(False).astype(bool)"
+        if not isinstance(val, (bool, np.bool_)):
+            raise F.FormulaError("A row filter must be true or false for each row, for example [mpg] > 30.")
+        return np.full(len(c.df), bool(val)), f"pd.Series({out_code}, index={df_var}.index)"
 
     def _view_mask(self, c: TableCard):
         """(filter mask or None, number of rows shown), cached per version and filters."""
         filters = {k: v for k, v in c.view.get("filters", {}).items() if k in c.cols.ids()}
-        key = (c.version, json.dumps(filters, sort_keys=True, default=str))
+        rows = c.view.get("rows")
+        key = (c.version, json.dumps([filters, rows and rows["text"]], sort_keys=True, default=str))
         cache = getattr(c, "_mask_cache", None)
         if cache and cache[0] == key:
             return cache[1], cache[2]
         mask, _ = R.filter_mask(c.df, filters, c.cols.name)
+        c.row_filter_error = None
+        if rows:
+            try:
+                rm, _code = self._row_filter_mask(c, rows["ast"])
+                mask = rm if mask is None else (mask & rm)
+            except F.FormulaError as e:
+                c.row_filter_error = e.message
         n = len(c.df) if mask is None else int(mask.sum())
         c._mask_cache = (key, mask, n)
         return mask, n
@@ -1245,7 +1353,9 @@ class Board:
         """Row positions as shown (filtered, then sorted); None means all rows in order."""
         sort = [[k, a] for k, a in c.view.get("sort", []) if k in c.cols.ids()]
         mask, _n = self._view_mask(c)
-        key = (c.version, json.dumps([sort, c.view.get("filters")], sort_keys=True, default=str))
+        rows = c.view.get("rows")
+        key = (c.version, json.dumps([sort, c.view.get("filters"), rows and rows["text"]], sort_keys=True,
+                                     default=str))
         if c._pos_cache and c._pos_cache[0] == key:
             return c._pos_cache[1]
         if mask is None and not sort:
@@ -1317,8 +1427,13 @@ class Board:
 
     def cmd_apply_view_as_table(self, card: str, name: str | None = None) -> dict:
         c = self.table(card)
-        return self._derive("view", [card], {"filters": copy.deepcopy(c.view.get("filters", {})),
-                                              "sort": copy.deepcopy(c.view.get("sort", []))}, name)
+        params = {"filters": copy.deepcopy(c.view.get("filters", {})), "sort": copy.deepcopy(c.view.get("sort", []))}
+        if c.view.get("rows"):
+            self._view_mask(c)
+            if c.row_filter_error:
+                raise CommandError(f"The row filter has an error: {c.row_filter_error}")
+            params["rows"] = copy.deepcopy(c.view["rows"])
+        return self._derive("view", [card], params, name)
 
     def cmd_edit_recipe(self, card: str, params: dict) -> dict:
         c = self.table(card)
@@ -1770,12 +1885,20 @@ class Board:
                          derived=c.derived, frozen=c.frozen,
                          nrows=0 if c.df is None else len(c.df),
                          nview=0 if c.df is None else self.view_count(c),
-                         columns=cols, view={k: v for k, v in c.view.items()},
+                         columns=cols, view=copy.deepcopy(c.view),   # copied: the ASTs are stripped below
                          edits=len(c.edits), import_changes=c.import_changes,
                          uses=({k: sorted(v) for k, v in R.input_columns_used(c.origin["recipe"]).items()}
                                if c.derived else {}))
                 for r in d["view"].get("formats", []):
                     r.pop("ast", None)
+                if c.view.get("rows"):
+                    if c.df is not None:
+                        self._view_mask(c)
+                    try:
+                        text = F.render(c.view["rows"]["ast"], self.namer(c))
+                    except Exception:  # noqa: BLE001 - a deleted column: keep the stored text
+                        text = c.view["rows"]["text"]
+                    d["view"]["rows"] = {"text": text, "error": getattr(c, "row_filter_error", None)}
                 d["view"] = json.loads(json.dumps(d["view"], default=str))
             elif isinstance(c, PlotCard):
                 d.update(input=c.input, spec=c.spec)

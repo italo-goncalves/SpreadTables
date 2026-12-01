@@ -73,8 +73,27 @@ export function rowMenu(meta: TableMeta, labels: number[], cols: ColumnMeta[], v
   const n = labels.length;
   const s = n === 1 ? "" : "s";
   // view position -> position in the table's own order is only known for unsorted, unfiltered views
-  const plainView = !meta.view.sort.length && !Object.keys(meta.view.filters).length;
+  const plainView = !meta.view.sort.length && !Object.keys(meta.view.filters).length && !meta.view.rows;
+  const items: MenuItem[] = [];
+  if (cols.length === 1) {
+    // filter by the selected cells' values (the kernel reads the raw values, not the display text)
+    const c = cols[0];
+    const by = (mode: string) => () => cmd("filter_from_cells", { card: meta.id, col: c.id, rows: labels, mode });
+    const ranged = c.kind === "int" || c.kind === "float" || c.kind === "date";
+    const these = n === 1 ? "this value" : "these values";
+    items.push(
+      { label: `Only ${these}`, onClick: by("only") },
+      { label: `Exclude ${these}`, onClick: by("exclude") },
+    );
+    if (ranged)
+      items.push(
+        { label: n === 1 ? "At least this" : "At least the smallest", hint: "≥", onClick: by("min") },
+        { label: n === 1 ? "At most this" : "At most the largest", hint: "≤", onClick: by("max") },
+      );
+    items.push("-");
+  }
   return [
+    ...items,
     {
       label: `Insert ${n} row${s} above`,
       disabled: !source,

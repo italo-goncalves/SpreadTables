@@ -128,6 +128,7 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .chip.data { background: var(--st-green-chip); color: var(--st-green); }
 .chip.muted { background: var(--st-surface-2); color: var(--st-muted); }
 .chip.err { background: rgba(255, 107, 107, 0.14); color: var(--st-danger); }
+.chip .chip-text { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .card-tools { display: flex; align-items: center; gap: 1px; margin-left: auto; }
 .card-tools .btn { height: 24px; }
 .card-tools .btn.icon { width: 24px; }
@@ -405,3 +406,13 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .tab-new { display: grid; place-items: center; width: 28px; margin: 4px 0 0 2px; border: none; border-radius: 6px; background: transparent; color: var(--st-muted); cursor: pointer; flex: none; }
 .tab-new svg { width: 14px; height: 14px; }
 .tab-new:hover { background: var(--st-surface-2); color: var(--st-text); }
+
+/* Find bar on a table card (bottom right, clear of the headers and their sort toggles) */
+.find-bar { position: absolute; right: 12px; bottom: 16px; z-index: 6; display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 8px; border-radius: 8px; background: var(--st-surface-2); border: 1px solid var(--st-line); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); max-width: calc(100% - 24px); }
+.find-bar > svg { width: 14px; height: 14px; color: var(--st-muted); flex: none; }
+.find-bar .input { width: 180px; min-width: 80px; height: 26px; }
+.find-bar .find-info { color: var(--st-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.find-bar .find-info.err { color: var(--st-danger); }
+.find-bar .btn.toggle { height: 24px; padding: 0 7px; font-size: 11px; }
+.find-bar .btn.toggle.on { background: var(--st-orange-chip); color: var(--st-orange); }
+.notice.err { background: rgba(255, 107, 107, 0.14); }
