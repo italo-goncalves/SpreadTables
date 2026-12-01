@@ -13,6 +13,7 @@ import { nearestLevel } from "../zoom";
 import { buildSpec } from "./plotspec";
 import { FindBar, openFind } from "./FindBar";
 import { FormatBar } from "./FormatBar";
+import { runSimulation, stopRuns } from "../dialogs/Simulation";
 import { TableGrid } from "./TableGrid";
 
 function Title({ c }: { c: CardMeta }) {
@@ -129,6 +130,13 @@ export function tableMenu(c: TableMeta): MenuItem[] {
     { label: "Remove duplicates…", onClick: () => reshape("dedupe", c.id) },
     { label: "Remove near-duplicate rows…", onClick: () => useStore.setState({ dialog: { kind: "neardup", card: c.id } }) },
     { label: "Bootstrap resample…", onClick: () => useStore.setState({ dialog: { kind: "sample", source: c.id } }) },
+    { label: "Simulation over these rows…", onClick: () => useStore.setState({ dialog: { kind: "simulation", driver: c.id } }) },
+    ...(c.simulation
+      ? ([
+          { label: "Run simulation", onClick: () => runSimulation(c.id) },
+          { label: "Edit simulation…", onClick: () => useStore.setState({ dialog: { kind: "simulation", card: c.id } }) },
+        ] as MenuItem[])
+      : []),
     ...(c.sample
       ? ([
           { label: "Redraw", hint: "new seed", onClick: () => cmd("redraw", { card: c.id }) },
@@ -166,6 +174,27 @@ export function tableMenu(c: TableMeta): MenuItem[] {
   ];
 }
 
+/** A Simulation's state on its card: run it, stop it, or see that its results are out of date. */
+function SimChip({ c }: { c: TableMeta }) {
+  const running = useStore((s) => !!s.running[c.id]);
+  const sim = c.simulation!;
+  if (running)
+    return (
+      <Chip cls="flow" title="Stop after the current run; the runs done are kept" onClick={stopRuns}>
+        ■ stop
+      </Chip>
+    );
+  return (
+    <Chip
+      cls={sim.stale || !sim.last ? "flow" : "muted"}
+      title={!sim.last ? "Not run yet" : sim.stale ? "The board changed since the last run" : `${sim.last.runs} runs, ${sim.last.when}`}
+      onClick={() => runSimulation(c.id)}
+    >
+      ▶ {!sim.last ? "run" : sim.stale ? "out of date: run" : sim.last.partial ? `partial (${sim.last.runs}/${sim.last.of}): run` : "run again"}
+    </Chip>
+  );
+}
+
 export const TableNode = memo(({ data }: { data: { id: string } }) => {
   const c = useStore((s) => s.board.cards.find((x) => x.id === data.id)) as TableMeta | undefined;
   usePrefs((p) => p.statsByDefault);
@@ -189,6 +218,7 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
             </Chip>
           )}
           {c.frozen && <Chip cls="muted">frozen</Chip>}
+          {c.simulation && <SimChip c={c} />}
           {c.sample && (
             <Chip cls="flow" title={`Random draws, seed ${c.sample.seed}. Click to draw again with a new seed.`} onClick={() => cmd("redraw", { card: c.id })}>
               ⟳ redraw

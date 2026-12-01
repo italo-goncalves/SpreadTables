@@ -464,9 +464,34 @@ terms in `GLOSSARY.md`.
 - **Sample:** `samples/simulation.stb` (Old Faithful): a resample, correlated draws, a
   histogram.
 
+## Phase 7: Simulations (2026-12-01)
+
+- **A Simulation** is a derived table (op `simulate`) whose rows are runs. It runs only
+  when asked (Run on the card, the inspector or the menu); its results are saved with the
+  board (`data/<id>/simulation.parquet`) and flagged out of date when its driver, its input
+  tables or its calc cards change (card versions at run time; a loaded board takes them
+  again once it has computed).
+- **Each run** sets its inputs from one driver row (a parameter cell, or a source table
+  swapped for a resample seeded with seed + replicate), recomputes only the nodes between
+  inputs and outputs (`simulation.plan`), optionally runs a saved solver setup without
+  recording edits (`solver.run(log=False)`), and records the output calc values. Input
+  tables and the solver's tables are restored afterwards, and the solver's tables are
+  reset before each run, so runs do not depend on each other.
+- **Stop** reaches the kernel while it is busy: the reader thread looks at each message as
+  it arrives (`Kernel.peek`) and sets a flag the run checks between runs; the runs done
+  are kept, marked partial. This is the first way to interrupt a long computation.
+- **Export** (ADR 0003): the steps between inputs and outputs become `def model_<name>(…)`;
+  tables it changes are default arguments copied on entry, so runs never leak into the
+  script's own tables; a loop over the driver rows builds the results. Same seeds, same
+  numbers (tested). A solver step is not exported: the script says where it ran.
+- **Sample:** the simulation board has a 500-resample bootstrap of the mean wait and the
+  median eruption, with a histogram.
+
 ## Known gaps
 
-- No interrupt for long computations; a runaway formula blocks the kernel until it ends.
+- No interrupt for long computations other than Simulations (stopped between runs); a
+  runaway formula blocks the kernel until it ends.
+- A Simulation that runs the solver exports without the solver step.
 - Undo history is lost when a board is reopened (by design for now).
 - Plots of more than 20,000 points are sampled; aggregated marks are computed exactly.
 - Only Linux was built and tested.

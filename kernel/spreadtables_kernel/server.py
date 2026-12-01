@@ -105,6 +105,21 @@ class Kernel:
     def _is_blank(b: Board) -> bool:
         return not b.cards and not b.functions and not b.path and not b.modified
 
+    def peek(self, frame: bytes) -> None:
+        """Called by the reader thread as each message arrives: a stop request takes effect at
+        once (a long run checks for it between steps), even while the kernel is busy."""
+        try:
+            header, _ = decode(frame)
+        except Exception:  # noqa: BLE001 - handled (and reported) when it is processed
+            return
+        if header.get("method") == "stop":
+            for b in self.boards.values():
+                b.stop_flag = True
+
+    def m_stop(self):
+        """Stop a long run between its steps (the flag is set by `peek` on arrival)."""
+        return {}
+
     def board_meta(self) -> dict:
         m = self.board.meta()
         m["board_id"] = self.active
@@ -460,6 +475,7 @@ def serve_stdio() -> None:
                 return
             (n,) = struct.unpack("<I", head)
             data = inp.read(n)
+            k.peek(data)
             k.inbox.put(data)
 
     threading.Thread(target=reader, daemon=True).start()
@@ -493,6 +509,7 @@ def serve_ws(host: str = "127.0.0.1", port: int = 8977) -> None:
             for msg in conn:
                 if isinstance(msg, str):
                     msg = msg.encode()
+                k.peek(msg)
                 k.inbox.put((reply, msg))
         finally:
             conns.discard(conn)

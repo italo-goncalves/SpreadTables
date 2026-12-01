@@ -113,7 +113,9 @@ def clean_setup(board, setup: dict) -> dict:
             "max_seconds": max(1.0, min(max_seconds, 3600.0))}
 
 
-def run(board, setup: dict) -> dict:
+def run(board, setup: dict, log: bool = True) -> dict:
+    """Optimise; the best values become one ordinary edit per table. With log=False (a
+    Simulation's run), they are only written into the tables' current data, unrecorded."""
     if not setup["variables"]:
         raise SolverError("Choose at least one variable column.")
     oc = board.cards[setup["objective"]["card"]]
@@ -311,6 +313,16 @@ def run(board, setup: dict) -> dict:
                           + " Try other starting values or bounds.")
     state = {"evals": counters["evals"], "best_x": xcur}
     best_x = state["best_x"]
+    if not log:
+        written.clear()   # the tables were restored above: write the best values whatever was tried last
+        write(best_x, plan([("v", oc.id, ovid)])[0], {c.id: {("b", c.id)} | {nd for nd in board.node_order()
+                                                                         if ("b", c.id) in board.node_ancestors(nd)}
+                                                       for c, *_ in blocks})
+        for c, *_ in blocks:
+            board.mark_dirty(c.id)
+        board.recompute()
+        return {"status": status, "message": message, "after": _json_num(_read(board, oc.id, ovid)),
+                "evaluations": state["evals"]}
     # write the best values as ordinary edits (one per table)
     i = 0
     changed = []

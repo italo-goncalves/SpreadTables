@@ -7,6 +7,7 @@ import type { CalcMeta, PlotMeta, TableMeta } from "../types";
 import { I } from "./icons";
 import { basename } from "../paths";
 import { quoteColumn } from "../formula/lexer";
+import { runSimulation, stopRuns } from "../dialogs/Simulation";
 
 function fmt(v: unknown) {
   if (v === null || v === undefined) return "—";
@@ -467,6 +468,38 @@ function TableInspector({ t }: { t: TableMeta }) {
       {selCol?.card === t.id && <ColumnSection t={t} colId={selCol.col} />}
       {t.calc && <CalcTableSection t={t} />}
       {t.origin.recipe?.op === "clean" && <CleanSteps t={t} />}
+      {t.simulation && (
+        <div className="insp-sec">
+          <h4>
+            Simulation
+            <button className="btn outline" onClick={() => useStore.setState({ dialog: { kind: "simulation", card: t.id } })}>
+              Edit
+            </button>
+          </h4>
+          <div className="small muted" style={{ marginBottom: 6 }}>
+            One run per row of {getCard(t.origin.recipe?.inputs[0])?.name}; sets{" "}
+            {t.simulation.set.map((s) => (s.kind === "cell" ? `${getCard(s.card)?.name}[${(getCard(s.card) as TableMeta | undefined)?.columns.find((c) => c.id === s.col)?.name}] from ${s.from}` : `a resample of ${getCard(s.card)?.name}`)).join(", ")}
+            ; records {t.simulation.outputs.join(", ")}
+            {t.simulation.solver && ", after running the solver"}.
+          </div>
+          {t.simulation.last ? (
+            <div className={`small${t.simulation.stale ? " fx-msg err" : ""}`}>
+              {t.simulation.stale && "⚠ The board changed since this run. "}
+              {t.simulation.last.runs.toLocaleString()} of {t.simulation.last.of.toLocaleString()} runs{t.simulation.last.partial && " (stopped)"}, {t.simulation.last.seconds} s, {t.simulation.last.when}.
+            </div>
+          ) : (
+            <div className="small muted">Not run yet.</div>
+          )}
+          <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+            <button className="btn primary" onClick={() => runSimulation(t.id)}>
+              ▶ Run
+            </button>
+            <button className="btn outline" onClick={stopRuns} title="Stop after the current run; the runs done are kept">
+              ■ Stop
+            </button>
+          </div>
+        </div>
+      )}
       {t.sample && (
         <div className="insp-sec">
           <h4>

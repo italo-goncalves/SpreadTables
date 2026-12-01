@@ -16,6 +16,7 @@ import pandas as pd
 from . import calctable as CT
 from . import cleaning as CL
 from . import sampling as SA
+from . import simulation as SIM
 from . import edits as E
 from . import formula as F
 from . import names as N
@@ -88,6 +89,9 @@ class TableCard(Card):
         self.calc: dict | None = None
         # validation rules of columns you type into: col id -> {"values", "min", "max", "required"}
         self.rules: dict[str, dict] = {}
+        # a Simulation's last results: {"result": DataFrame, "partial", "runs", "of", "seconds",
+        # "when", "versions"} (versions of the cards it watched, to tell when it is out of date)
+        self.sim: dict | None = None
         self.cell_errors: dict[tuple, str] = {}
         self.calc_order: list[tuple] = []
         # caches
@@ -122,8 +126,10 @@ class TableCard(Card):
                   formulas=[{k: v for k, v in f.items() if k != "error"} for f in self.formulas],
                   view=copy.deepcopy(self.view), frozen=self.frozen, colids=dict(self.colids),
                   renames=dict(self.renames), import_changes=list(self.import_changes),
-                  calc=copy.deepcopy(self.calc), rules=copy.deepcopy(self.rules))
+                  calc=copy.deepcopy(self.calc), rules=copy.deepcopy(self.rules),
+                  sim_info={k: v for k, v in self.sim.items() if k != "result"} if self.sim else None)
         st["_base"] = self.base
+        st["_sim"] = self.sim["result"] if self.sim else None
         st["_edits"] = list(self.edits)   # keep in-memory "_prev" data for undo
         return st
 
@@ -142,6 +148,8 @@ class TableCard(Card):
         self.import_changes = list(st.get("import_changes", []))
         self.calc = copy.deepcopy(st.get("calc"))
         self.rules = copy.deepcopy(st.get("rules") or {})
+        info = st.get("sim_info")
+        self.sim = {**info, "result": st.get("_sim")} if info and st.get("_sim") is not None else None
         if "_base" in st:
             self.base = st["_base"]
 
@@ -161,6 +169,8 @@ class TableCard(Card):
         for ov in self.overrides():
             if ov.get("ast"):
                 d |= F.references(ov["ast"])[1]
+        if self.derived and self.origin["recipe"].get("op") == "simulate":
+            d |= set(SIM.watched(self.origin["recipe"]))
         d.discard(self.id)
         return d
 
@@ -568,6 +578,8 @@ class Board:
                     d |= {x for x in self._ast_deps(rows["ast"], None) if x[1] != cid}
                 for st in c.clean_steps() + c.sample_columns():
                     d |= {x for x in self._ast_deps(st.get("ast"), None) if x[1] != cid}
+                if c.origin["recipe"].get("op") == "simulate":
+                    d |= {("card", x) for x in SIM.watched(c.origin["recipe"]) if x in self.cards and x != cid}
                 return d
             return set()
         if kind == "ct":
@@ -745,6 +757,10 @@ class Board:
 
                 def colname(card_id, col_id):
                     return self.cards[card_id].cols.name(col_id)
+                if recipe["op"] == "simulate":
+                    cols = SIM.input_columns(recipe) + SIM.output_columns(self, recipe)
+                    out = c.sim["result"] if c.sim else pd.DataFrame(columns=cols)
+                    recipe = {**recipe, "_clean": (out.copy(), ["out = None  # written by the exporter"], set())}
                 if recipe["op"] == "sample":
                     try:
                         out, code, used, reports = SA.run(self, recipe, inputs)
@@ -2752,7 +2768,103 @@ class Board:
         seed = int(np.random.default_rng().integers(1, 2**31 - 1))
         return {**self.cmd_edit_sample(card, seed=seed), "seed": seed}
 
+    # -- Simulations (SPEC 17.7, docs/adr/0003)
+
+    def _check_simulation(self, driver: str, sets: list[dict], record: list[dict], solver: str | None) -> tuple:
+        d = self.table(driver)
+        clean_sets = []
+        for i in sets:
+            kind = i.get("kind")
+            t = self.table(i.get("card"))
+            if t.derived:
+                raise CommandError(f"“{t.name}” is computed from other tables; a Simulation changes tables you "
+                                   "type into.")
+            if kind == "cell":
+                if i.get("col") not in t.edited_cols.ids():
+                    raise CommandError(f"Choose a column of “{t.name}” to set on each run.")
+                if i.get("from") not in d.df.columns:
+                    raise CommandError(f"Choose the column of “{d.name}” its values come from.")
+                clean_sets.append({"kind": "cell", "card": t.id, "col": i["col"], "row": i.get("row"),
+                                   "from": i["from"]})
+            elif kind == "resample":
+                mode = i.get("mode", "plain")
+                by = t.cols.name(i["by"]) if mode == "strata" and i.get("by") in t.cols.ids() else None
+                if mode == "strata" and by is None:
+                    raise CommandError("Choose the column whose groups each keep their size.")
+                clean_sets.append({"kind": "resample", "card": t.id, "from": i.get("from") or None,
+                                   "seed": int(i.get("seed") or 1), "by": by,
+                                   "block": int(i["block"]) if mode == "block" else None})
+            else:
+                raise CommandError(f"Unknown input {kind}.")
+        clean_rec = []
+        for o in record:
+            c = self._calc(o.get("card"))
+            v = c.value(o.get("value"))
+            clean_rec.append({"card": c.id, "value": v["id"], "name": v["name"]})
+        if solver is not None and solver not in self.solvers:
+            raise CommandError("That solver setup no longer exists.")
+        return clean_sets, clean_rec
+
+    def cmd_new_simulation(self, driver: str, set: list[dict], record: list[dict], solver: str | None = None,
+                           name: str | None = None) -> dict:
+        """A Simulation over the rows of `driver`. set: inputs changed on each run,
+        {"kind": "cell", "card", "col", "row"?, "from": driver column} or {"kind": "resample",
+        "card", "from"?: replicate column, "seed", "by"?, "block"?}; record: [{"card", "value"}]
+        calc values kept from each run; solver: a saved solver setup run before recording."""
+        sets, rec = self._check_simulation(driver, set, record, solver)
+        recipe = {"op": "simulate", "inputs": [driver], "set": sets, "record": rec, "solver": solver}
+        c = self.add_table(None, name or f"{self.cards[driver].name} simulation",
+                           origin={"type": "derived", "recipe": recipe}, near=driver)
+        self._check_loops()
+        self.recompute(only_upto=c.id)
+        return {"card": c.id}
+
+    def _simulation(self, card: str) -> TableCard:
+        c = self.card(card)
+        if not (isinstance(c, TableCard) and c.derived and c.origin["recipe"].get("op") == "simulate"):
+            raise CommandError("That is not a Simulation.")
+        return c
+
+    def cmd_edit_simulation(self, card: str, set: list[dict] | None = None, record: list[dict] | None = None,
+                            solver: str | None = None, no_solver: bool = False) -> dict:
+        c = self._simulation(card)
+        r = c.origin["recipe"]
+        sets, rec = self._check_simulation(r["inputs"][0], set if set is not None else r["set"],
+                                           record if record is not None else r["record"],
+                                           None if no_solver else (solver or r.get("solver")))
+        self.touch(card)
+        r["set"], r["record"] = sets, rec
+        r["solver"] = None if no_solver else (solver or r.get("solver"))
+        c.sim = None
+        c.edited = None
+        self._check_loops()
+        self.mark_dirty(card)
+        return {}
+
+    def cmd_run_simulation(self, card: str) -> dict:
+        """Run every row of the driver table (a stop request keeps the runs done, marked partial)."""
+        c = self._simulation(card)
+        self.recompute()
+        self.touch(card)
+        self.stop_flag = False
+        try:
+            out = SIM.run(self, c, lambda: getattr(self, "stop_flag", False),
+                          lambda label: self.on_progress(card, label))
+        except SIM.SimulationError as e:
+            raise CommandError(str(e)) from None
+        finally:
+            self.stop_flag = False
+        self.recompute()
+        c.sim = out
+        c.edited = None
+        self.mark_dirty(card)
+        self.recompute(only_upto=card)
+        # versions now, after recomputing what the runs changed: later changes make it out of date
+        c.sim["versions"] = {x: self.cards[x].version for x in SIM.watched(c.origin["recipe"]) if x in self.cards}
+        return {k: v for k, v in out.items() if k not in ("result", "versions")}
+
     # -- number tiles and text cards (SPEC 17.5)
+
 
     def cmd_pin_value(self, card: str, value: str, x=None, y=None) -> dict:
         """Show a calc value on the board as a large number."""
@@ -2870,6 +2982,17 @@ class Board:
                                      "width": c.view.get("widths", {}).get(i)})
                 if c.calc:
                     d["calc"] = self.calc_meta(c)
+                if c.derived and c.origin["recipe"].get("op") == "simulate":
+                    r = c.origin["recipe"]
+                    info = {k: v for k, v in (c.sim or {}).items() if k not in ("result", "versions")}
+                    watched = [x for x in SIM.watched(r) if x in self.cards]
+                    if c.sim and c.sim.get("versions") is None and not any(x in self.dirty for x in watched):
+                        c.sim["versions"] = {x: self.cards[x].version for x in watched}   # results saved with the board
+                    stale = bool(c.sim) and any(self.cards[x].version != v
+                                                for x, v in (c.sim.get("versions") or {}).items() if x in self.cards)
+                    d["simulation"] = {"set": r.get("set", []), "record": r.get("record", []),
+                                       "outputs": SIM.output_columns(self, r), "solver": r.get("solver"),
+                                       "last": info or None, "stale": stale}
                 if c.derived and c.origin["recipe"].get("op") == "sample":
                     r = c.origin["recipe"]
                     reports = getattr(c, "sample_report", [])

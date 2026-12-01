@@ -157,9 +157,25 @@ def simulation() -> None:
     b.command("new_plot", {"card": r, "name": "resampled waits", "spec": {"mark": "histogram", "x": col(b, r, "waiting"),
                                                                          "bins": 25}})
     b.recompute()
+    # phase 7: a bootstrap of two statistics, 500 resamples, run and kept with the board
+    k = b.command("new_calc_card", {"name": "statistics"})["card"]
+    mw = b.command("add_calc_value", {"card": k, "name": "mean_wait", "text": "=MEAN(faithful[waiting])"})["value"]
+    me = b.command("add_calc_value", {"card": k, "name": "median_eruption",
+                                      "text": "=MEDIAN(faithful[eruptions])"})["value"]
+    reps = b.command("new_sample_table", {"n": 500, "seed": 1, "name": "replicates",
+                                          "columns": [{"name": "rep", "text": "=ROWNUM()"}]})["card"]
+    sim = b.command("new_simulation", {"driver": reps, "name": "bootstrap",
+                                       "set": [{"kind": "resample", "card": f, "from": "rep", "seed": 2026}],
+                                       "record": [{"card": k, "value": mw}, {"card": k, "value": me}]})["card"]
+    b.command("run_simulation", {"card": sim})
+    b.recompute()
+    b.command("new_plot", {"card": sim, "name": "bootstrap of the mean wait",
+                           "spec": {"mark": "histogram", "x": col(b, sim, "mean_wait"), "bins": 30}})
+    b.recompute()
     names = {cc.name: cc for cc in b.cards.values()}
     for name, x, y in (("faithful", 40, 40), ("faithful resample", 680, 40), ("draws", 680, 480),
-                       ("resampled waits", 1320, 40)):
+                       ("resampled waits", 1320, 40), ("statistics", 40, 920), ("replicates", 680, 920),
+                       ("bootstrap", 1320, 920), ("bootstrap of the mean wait", 1960, 920)):
         names[name].x, names[name].y = x, y
     save(b, "simulation.stb")
 

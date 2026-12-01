@@ -90,6 +90,20 @@ export interface TableMeta extends CardBase {
   calc?: CalcTableInfo; // a calc table
   clean?: CleanStep[]; // a Cleaned table's steps, with what each changed
   sample?: SampleInfo; // a Sample table
+  simulation?: SimulationInfo; // a Simulation
+}
+
+export type SimInput =
+  | { kind: "cell"; card: string; col: string; row?: number | null; from: string }
+  | { kind: "resample"; card: string; from?: string | null; seed?: number; by?: string | null; block?: number | null; mode?: string };
+
+export interface SimulationInfo {
+  set: SimInput[];
+  record: { card: string; value: string; name: string }[];
+  outputs: string[];
+  solver: string | null;
+  last: { runs: number; of: number; partial: boolean; seconds: number; when: string } | null;
+  stale: boolean;
 }
 
 export interface SampleInfo {
