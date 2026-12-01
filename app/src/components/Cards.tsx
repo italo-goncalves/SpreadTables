@@ -1,4 +1,4 @@
-import { Handle, NodeResizer, Position } from "@xyflow/react";
+import { Handle, NodeResizer, Position, useViewportStore as useFlowStore } from "@xyflow/react";
 import { memo, ReactNode, useEffect, useRef, useState } from "react";
 import embed, { Result } from "vega-embed";
 import { deleteCard, exportTables, newPlot, openSolver, reshape, summaryStats } from "../actions";
@@ -9,6 +9,7 @@ import { card as getCard, cmd, MenuItem, statsOn, toggleStats, useStore } from "
 import type { CalcMeta, CardMeta, PlotMeta, TableMeta } from "../types";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { I } from "./icons";
+import { nearestLevel } from "../zoom";
 import { buildSpec } from "./plotspec";
 import { FindBar, openFind } from "./FindBar";
 import { TableGrid } from "./TableGrid";
@@ -259,6 +260,17 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
   }, [c?.version, c?.id, JSON.stringify(c?.spec), inputVersion, theme, c?.w, c?.h]);
 
   useEffect(() => () => view.current?.finalize(), []);
+  // a new zoom level redraws the canvas at the resolution it is shown at (zoom.ts)
+  const zoomLevel = useFlowStore((s) => nearestLevel(s.transform[2]));
+  useEffect(() => {
+    // Vega sizes its canvas only when the plot's size changes, so build a new renderer
+    // (a private method: the canvas is created again at the current pixel ratio)
+    const v = view.current?.view as any;
+    if (v?._resetRenderer) {
+      v._resetRenderer();
+      v.runAsync();
+    }
+  }, [zoomLevel]);
   if (!c || c.kind !== "plot") return null;
   const tools = (
     <button className="btn icon" title="Plot settings" onClick={() => useStore.setState({ selected: c.id })}>

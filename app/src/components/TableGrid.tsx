@@ -18,6 +18,8 @@ import { gridMetrics, usePrefs } from "../prefs";
 import { cmd, MenuItem, statsOn, useStore } from "../store";
 import type { ColumnMeta, TableMeta } from "../types";
 import { nextSort } from "../view";
+import { nearestLevel } from "../zoom";
+import { useViewportStore as useFlowStore } from "@xyflow/react";
 import { currentCell, matcher, openFind, useFind, useGoto } from "./FindBar";
 import { columnMenu, rowMenu } from "./menus";
 
@@ -160,6 +162,8 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
   const theme = useStore((s) => s.theme);
   const highlight = useStore((s) => s.highlight);
   const font = usePrefs((p) => p.tableFont);
+  // a new zoom level redraws the canvas at the resolution it is shown at (zoom.ts)
+  const zoomLevel = useFlowStore((s) => nearestLevel(s.transform[2]));
   const digits = usePrefs((p) => p.digits);
   usePrefs((p) => p.statsByDefault);
   const metrics = gridMetrics(font);
@@ -170,7 +174,7 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
   }, [font]);
   const selectedCol = useStore((s) => s.selectedCol);
   const visible = useRef<Rectangle>({ x: 0, y: 0, width: 10, height: 40 });
-  const gridTheme = useMemo(() => readTheme(font), [theme, font]);
+  const gridTheme = useMemo(() => readTheme(font), [theme, font, zoomLevel]);
   const cols = meta.columns;
   const editable = !meta.derived;
   const [summary, setSummary] = useState<Record<string, any> | null>(null);

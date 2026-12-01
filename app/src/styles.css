@@ -100,6 +100,7 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .react-flow__controls { box-shadow: var(--st-shadow) !important; border-radius: 8px; overflow: hidden; }
 .react-flow__controls-button { background: var(--st-surface) !important; border-bottom: 1px solid var(--st-line) !important; fill: var(--st-text) !important; }
 .react-flow__controls-button:hover { background: var(--st-surface-2) !important; }
+.react-flow__controls-button { color: var(--st-text); font-size: 15px; }
 .react-flow__node { cursor: default; }
 .react-flow__resize-control.handle { width: 8px; height: 8px; border-radius: 2px; background: var(--st-surface); border: 1px solid var(--st-green); }
 .react-flow__resize-control.line { border-color: transparent; }
