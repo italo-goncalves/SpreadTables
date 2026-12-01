@@ -19,6 +19,7 @@ export type DialogState =
   | { kind: "prefs" }
   | { kind: "newtable"; calc?: boolean }
   | { kind: "copycalc"; card: string }
+  | { kind: "fnhelp"; focus?: string; back?: DialogState }
   | { kind: "functions"; fn?: string | null }
   | { kind: "solver"; objective?: { card: string; value: string }; solver?: string }
   | null;

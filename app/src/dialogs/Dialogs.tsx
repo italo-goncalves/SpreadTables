@@ -8,6 +8,7 @@ import type { FilterSpec, TableMeta } from "../types";
 import { I } from "../components/icons";
 import { saveScript } from "../actions";
 import { FileBrowser } from "./FileBrowser";
+import { FunctionHelpDialog } from "../formula/FunctionHelp";
 import { basename } from "../paths";
 import { CopyCalcDialog, FunctionsDialog, NewTableDialog, SolverDialog } from "./Tools";
 import { forget, keepCol, keepCols, recall, remember, useRemembered } from "../remember";
@@ -1223,6 +1224,8 @@ export function Dialogs() {
       return <NewTableDialog calc={!!d.calc} />;
     case "copycalc":
       return <CopyCalcDialog card={d.card} />;
+    case "fnhelp":
+      return <FunctionHelpDialog focus={d.focus} back={d.back} />;
     case "functions":
       return <FunctionsDialog initial={d.fn ?? null} />;
     case "solver":

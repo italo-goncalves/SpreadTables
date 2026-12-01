@@ -15,9 +15,20 @@ import { FindBar, openFind } from "./FindBar";
 import { TableGrid } from "./TableGrid";
 
 function Title({ c }: { c: CardMeta }) {
-  const [edit, setEdit] = useState(false);
+  const [edit, setEditState] = useState(false);
   const [v, setV] = useState(c.name);
+  const ended = useRef(false);
   useEffect(() => setV(c.name), [c.name]);
+  const setEdit = (on: boolean) => {
+    ended.current = !on;
+    setEditState(on);
+  };
+  const finish = (keep: boolean) => {
+    if (ended.current) return; // Enter, then the blur as the box goes away
+    setEdit(false);
+    if (keep && v !== c.name) cmd("rename_card", { card: c.id, name: v });
+    if (!keep) setV(c.name);
+  };
   if (edit)
     return (
       <div className="card-title nodrag">
@@ -25,14 +36,12 @@ function Title({ c }: { c: CardMeta }) {
           autoFocus
           value={v}
           onChange={(e) => setV(e.target.value)}
-          onBlur={() => setEdit(false)}
+          // clicking elsewhere keeps the new name (Escape discards it); switching windows does not end the edit
+          onBlur={() => document.hasFocus() && finish(true)}
           onKeyDown={(e) => {
             e.stopPropagation();
-            if (e.key === "Enter") {
-              setEdit(false);
-              if (v !== c.name) cmd("rename_card", { card: c.id, name: v });
-            }
-            if (e.key === "Escape") setEdit(false);
+            if (e.key === "Enter") finish(true);
+            if (e.key === "Escape") finish(false);
           }}
         />
       </div>
@@ -322,7 +331,12 @@ function fmtValue(v: unknown) {
 }
 
 function CalcRow({ c, v }: { c: CalcMeta; v: CalcMeta["values"][number] }) {
-  const [edit, setEdit] = useState(false);
+  const [edit, setEditState] = useState(false);
+  const ended = useRef(false);
+  const setEdit = (on: boolean) => {
+    if (on) ended.current = false;
+    setEditState(on);
+  };
   const [text, setText] = useState(v.text);
   useEffect(() => setText(v.text), [v.text]);
   return (
@@ -372,13 +386,17 @@ function CalcRow({ c, v }: { c: CalcMeta; v: CalcMeta["values"][number] }) {
             onChange={setText}
             card={null}
             onCancel={() => {
+              ended.current = true;
               setEdit(false);
               setText(v.text);
             }}
             onSubmit={async () => {
+              if (ended.current) return; // Enter, then the blur as the box goes away
+              ended.current = true;
               setEdit(false);
               if (text !== v.text) await cmd("edit_calc_value", { card: c.id, value: v.id, text });
             }}
+            submitOnBlur
           />
         ) : (
           <div className="mono small muted" style={{ cursor: "text", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={v.text}>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { kernel } from "../kernel/client";
 import { useStore } from "../store";
 import type { FuncParam } from "../types";
+import { Described, FnDoc, fnDoc, FnTip, openFunctionHelp } from "./FunctionHelp";
 import { lex, quoteBoard, quoteColumn, Token } from "./lexer";
 
 interface Props {
@@ -17,6 +18,8 @@ interface Props {
   onCheck?: (ok: boolean) => void;
   /** Body of a board function: its variables are the [columns] in scope. */
   fn?: { params: FuncParam[]; id?: string | null; name: string };
+  /** Clicking outside the box submits, as Enter does (an editor opened in place). */
+  submitOnBlur?: boolean;
 }
 
 interface Suggestion {
@@ -45,8 +48,30 @@ function highlight(text: string, errSpan?: [number, number] | null) {
   return out;
 }
 
-export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, autoFocus, placeholder, compact, onCheck, fn }: Props) {
+/** The function whose parentheses hold position `pos` (the innermost), or the name the caret is on. */
+function callAt(text: string, pos: number): string | null {
+  const toks = lex(text);
+  const stack: (string | null)[] = [];
+  let last: string | null = null;
+  for (const t of toks) {
+    if (t.start >= pos) break;
+    if (t.kind === "func") {
+      last = String(t.value ?? t.text).toUpperCase();
+      if (t.end >= pos) return last;
+    } else if (t.text === "(") {
+      stack.push(last);
+      last = null;
+    } else if (t.text === ")") stack.pop();
+    else last = null;
+  }
+  for (let i = stack.length - 1; i >= 0; i--) if (stack[i]) return stack[i];
+  return null;
+}
+
+export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, autoFocus, placeholder, compact, onCheck, fn, submitOnBlur }: Props) {
   const ta = useRef<HTMLTextAreaElement>(null);
+  const pre = useRef<HTMLPreElement>(null);
+  const [tip, setTip] = useState<{ doc: FnDoc; x: number; y: number } | null>(null);
   const [check, setCheck] = useState<{ ok: boolean; code?: string; error?: { message: string; start: number; end: number } } | null>(null);
   const [caret, setCaret] = useState(0);
   const [sugIdx, setSugIdx] = useState(0);
@@ -108,7 +133,8 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
         const tc = meta.find((c) => c.id === card);
         if (tc && tc.kind === "table") {
           const idx = col ? tc.columns.findIndex((c) => c.id === col) : -1;
-          cols = idx >= 0 ? tc.columns.slice(0, idx) : tc.columns;
+          // a calc table's cells can use every column; elsewhere a formula column sees the ones before it
+          cols = idx >= 0 && !tc.calc ? tc.columns.slice(0, idx) : tc.columns;
         }
       }
       for (const c of cols)
@@ -169,6 +195,13 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
         return;
       }
     }
+    if (e.key === "F1") {
+      // help, opened at the function the caret is in
+      e.preventDefault();
+      e.stopPropagation();
+      openFunctionHelp(callAt(value, caret) ?? undefined);
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       onSubmit?.();
@@ -178,11 +211,27 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
     e.stopPropagation();
   }
 
+  // the function name under the pointer: the coloured text lies exactly under the textarea
+  function onMouseMove(e: React.MouseEvent) {
+    for (const el of pre.current?.querySelectorAll(".tk-func") ?? []) {
+      const r = el.getBoundingClientRect();
+      if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+        const doc = fnDoc(el.textContent ?? "");
+        if (doc && tip?.doc.name !== doc.name) setTip({ doc, x: r.left, y: r.bottom });
+        if (doc) return;
+      }
+    }
+    if (tip) setTip(null);
+  }
+
   const err = check && !check.ok ? check.error : null;
+  const sel = suggestions.list[sugIdx];
+  const selDoc = sel && (sel.what === "board function" || hello?.functions[sel.label]) ? fnDoc(sel.label.split("(")[0]) : null;
   return (
     <div>
-      <div className={`fx fx-wrap${err ? " bad" : ""}`}>
-        <pre aria-hidden>{highlight(value, err ? [err.start, Math.max(err.end, err.start + 1)] : null)}</pre>
+      <div className={`fx fx-wrap${err ? " bad" : ""}`} onMouseMove={onMouseMove} onMouseLeave={() => setTip(null)}>
+        {tip && <FnTip doc={tip.doc} x={tip.x} y={tip.y} />}
+        <pre aria-hidden ref={pre}>{highlight(value, err ? [err.start, Math.max(err.end, err.start + 1)] : null)}</pre>
         <textarea
           ref={ta}
           value={value}
@@ -196,7 +245,11 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
           onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
           onKeyDown={onKeyDown}
           onFocus={() => setFocused(true)}
-          onBlur={() => setTimeout(() => setFocused(false), 120)}
+          onBlur={() => {
+            setTimeout(() => setFocused(false), 120);
+            // not when the whole window loses focus: the edit goes on when the user comes back
+            if (submitOnBlur && document.hasFocus()) onSubmit?.();
+          }}
         />
         {suggestions.list.length > 0 && (
           <div className="fx-suggest">
@@ -208,12 +261,25 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
                 <span className="what">{s.what}</span>
               </div>
             ))}
+            {selDoc && (
+              <div className="fx-suggest-doc">
+                <span className="tk-func mono">{selDoc.syntax}</span>
+                <span>
+                  <Described text={selDoc.description} />
+                </span>
+              </div>
+            )}
           </div>
         )}
       </div>
       {!compact && (
-        <div className={`fx-msg ${err ? "err" : "ok"}`}>
-          {err ? err.message : check?.ok ? (check.code ? `pandas: ${check.code}` : "✓ The formula is valid.") : " "}
+        <div className="fx-msg-row">
+          <div className={`fx-msg ${err ? "err" : "ok"}`}>
+            {err ? err.message : check?.ok ? (check.code ? `pandas: ${check.code}` : "✓ The formula is valid.") : " "}
+          </div>
+          <button type="button" className="link-btn" title="Every function by category (F1)" onClick={() => openFunctionHelp(callAt(value, caret) ?? undefined)}>
+            Functions
+          </button>
         </div>
       )}
       {compact && err && <div className="fx-msg err">{err.message}</div>}
