@@ -238,3 +238,9 @@ export async function reloadTable(id: string) {
     );
   else toast("ok", `Reloaded ${t.name}: ${r.rows.toLocaleString()} rows${r.kept ? `, ${r.kept} edit${r.kept > 1 ? "s" : ""} kept` : ""}.`);
 }
+
+/** A text card of notes, selected and ready to write in. */
+export async function newTextCard() {
+  const r = await cmd<{ card: string }>("new_text_card", {});
+  if (r) useStore.setState({ selected: r.card });
+}

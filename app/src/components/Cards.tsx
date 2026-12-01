@@ -54,7 +54,7 @@ function Title({ c }: { c: CardMeta }) {
   );
 }
 
-function Shell({ c, cls, sub, chips, tools, bar, children, menu }: { c: CardMeta; cls: string; sub?: ReactNode; chips?: ReactNode; tools?: ReactNode; bar?: ReactNode; children: ReactNode; menu: () => MenuItem[] }) {
+export function Shell({ c, cls, sub, chips, tools, bar, children, menu }: { c: CardMeta; cls: string; sub?: ReactNode; chips?: ReactNode; tools?: ReactNode; bar?: ReactNode; children: ReactNode; menu: () => MenuItem[] }) {
   const selected = useStore((s) => s.selected === c.id);
   const lineage = useStore((s) => {
     if (!s.selected || s.selected === c.id) return false;
@@ -404,6 +404,7 @@ function CalcRow({ c, v }: { c: CalcMeta; v: CalcMeta["values"][number] }) {
                   }),
               },
               { label: "Solve for this value…", onClick: () => openSolver({ card: c.id, value: v.id }) },
+              { label: "Show as number tile", onClick: () => cmd("pin_value", { card: c.id, value: v.id }) },
               "-",
               { label: "Delete value", danger: true, onClick: () => cmd("delete_calc_value", { card: c.id, value: v.id }) },
             ],

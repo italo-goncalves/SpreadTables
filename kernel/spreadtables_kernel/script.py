@@ -188,6 +188,11 @@ def export(board: Board, path: str | None = None) -> tuple[str, dict[str, pd.Dat
     used_helpers: set[str] = set()
     body: list[str] = []
 
+    notes = [c for c in board.cards.values() if c.kind == "text" and getattr(c, "text", "").strip()]
+    for c in notes:
+        body.append("")
+        body.append(f"# ---- {c.name} (notes on the board) ----")
+        body.extend(("# " + line).rstrip() for line in c.text.splitlines())
     for node in order:
         kind, cid = node[0], node[1]
         c = board.cards[cid]

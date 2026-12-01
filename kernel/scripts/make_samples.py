@@ -1,6 +1,6 @@
 """Build the sample boards that show the features of SPEC section 17.
 
-Run from the repository root:  kernel/.venv/bin/python kernel/scripts/make_samples.py
+Run from the repository root:  kernel/.venv/bin/python kernel/scripts/make_samples.py [board ...]
 Each board is built from the CSV files in samples/ (sources in samples/README.md).
 """
 
@@ -117,6 +117,23 @@ def exploration() -> None:
     b.command("new_plot", {"card": a, "name": "survival by age plot",
                            "spec": {"mark": "bar", "x": col(b, a, "age from"), "y": [col(b, a, "survival rate")]}})
     b.recompute()
+    # phase 5: key numbers as tiles, and notes explaining the board
+    k = b.command("new_calc_card", {"name": "figures", "x": 1960, "y": 40})["card"]
+    rate = b.command("add_calc_value", {"card": k, "name": "survival_rate", "text": "=MEAN(titanic[survived])"})["value"]
+    n = b.command("add_calc_value", {"card": k, "name": "passengers", "text": "=COUNTA(titanic[survived])"})["value"]
+    b.recompute()
+    t1 = b.command("pin_value", {"card": k, "value": rate, "x": 1960, "y": 320})["card"]
+    b.command("set_tile_format", {"card": t1, "fmt": {"percent": True, "decimals": 1}})
+    b.command("pin_value", {"card": k, "value": n, "x": 2220, "y": 320})
+    notes = b.command("new_text_card", {"name": "how to explore", "x": 1960, "y": 500, "text": (
+        "# Exploring the Titanic passengers\n"
+        "- **Drill down:** right-click a row of *survival by class and sex* or *survival pivot* and "
+        "choose **Show source rows**.\n"
+        "- **Ranges:** *survival by age* groups ages in ranges of 10 years (group-by › ranges of a width).\n"
+        "- **Linked filter:** drag a box over *age and fare*, or click a bar of *survival by age plot*; the "
+        "chip on the table clears it.\n\n"
+        "Data: [seaborn-data](https://github.com/mwaskom/seaborn-data), from Encyclopedia Titanica.")})["card"]
+    b.cards[notes].w, b.cards[notes].h = 460, 300
     names = {c.name: c for c in b.cards.values()}
     for name, x, y in (("titanic", 40, 40), ("survival by class and sex", 680, 40), ("survival pivot", 1320, 40),
                        ("age and fare", 40, 480), ("survival by age", 680, 480), ("survival by age plot", 1320, 480)):
@@ -124,7 +141,9 @@ def exploration() -> None:
     save(b, "exploration.stb")
 
 
+BOARDS = {"penguins": penguins, "cleaning": cleaning, "exploration": exploration}
+
 if __name__ == "__main__":
-    penguins()
-    cleaning()
-    exploration()
+    # make_samples.py [board ...]: only those boards (default: all)
+    for name in sys.argv[1:] or list(BOARDS):
+        BOARDS[name]()
