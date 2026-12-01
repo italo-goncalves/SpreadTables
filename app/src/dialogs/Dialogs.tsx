@@ -2,6 +2,7 @@ import { ReactNode, useEffect, useMemo, useState } from "react";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { usePrefs } from "../prefs";
+import { UI_SCALES } from "../zoom";
 import { call, card as getCard, cmd, reportError, setTheme, tables, toast, useStore } from "../store";
 import type { FilterSpec, TableMeta } from "../types";
 import { I } from "../components/icons";
@@ -1164,8 +1165,21 @@ export function PrefsDialog() {
           </div>
         </div>
       </div>
-      <Slider label="Table font size" hint="Cells and column headers; rows grow with it." value={p.tableFont} min={10} max={20} step={0.5} unit=" px" onChange={(v) => p.setPref("tableFont", v)} />
-      <Slider label="Side panel font size" hint="The inspector on the right." value={p.panelFont} min={11} max={18} step={0.5} unit=" px" onChange={(v) => p.setPref("panelFont", v)} />
+      <div className="pref-row">
+        <div>
+          <div>Interface size</div>
+          <div className="muted small">Text and layout of the whole app, tables included.</div>
+        </div>
+        <div className="pref-ctl">
+          <div className="tabs">
+            {UI_SCALES.map((s) => (
+              <button key={s} className={p.uiScale === s ? "on" : ""} onClick={() => p.setPref("uiScale", s)}>
+                {Math.round(s * 100)}%
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
       <div className="pref-sec">Tables</div>
       <Slider label="Significant digits" hint="How decimals are shown; the data keeps full precision." value={p.digits} min={3} max={12} step={1} onChange={(v) => p.setPref("digits", v)} />
       <Toggle label="Column statistics on new tables" hint="Histograms and counts in the headers." value={p.statsByDefault} onChange={(v) => p.setPref("statsByDefault", v)} />

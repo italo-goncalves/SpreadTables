@@ -22,7 +22,8 @@ import {
   summaryStats,
 } from "../actions";
 import { isTauri } from "../kernel/client";
-import { card as getCard, cmd, redo, S, setTheme, tables, toggleStats, undo, useStore } from "../store";
+import { stepUiScale, usePrefs } from "../prefs";
+import { card as getCard, cmd, dismissToast, redo, S, setTheme, tables, toggleStats, undo, useStore } from "../store";
 import type { TableMeta } from "../types";
 import { openFind } from "./FindBar";
 import { I } from "./icons";
@@ -237,6 +238,17 @@ export function Toasts() {
       {toasts.map((t) => (
         <div key={t.id} className={`toast ${t.kind}`}>
           {t.text}
+          {t.action && (
+            <button
+              className="btn toast-action"
+              onClick={() => {
+                dismissToast(t.id);
+                t.action!.run();
+              }}
+            >
+              {t.action.label}
+            </button>
+          )}
           {t.detail && (
             <details>
               <summary>details</summary>
@@ -282,6 +294,9 @@ function paletteItems(): PaletteItem[] {
     { group: "Board", label: "Zoom out", kbd: "Ctrl −", run: () => window.dispatchEvent(new CustomEvent("st-zoom", { detail: "out" })) },
     { group: "Board", label: "Zoom to 100%", kbd: "Ctrl 0", run: () => window.dispatchEvent(new CustomEvent("st-zoom", { detail: "reset" })) },
     { group: "App", label: "Preferences…", kbd: "Ctrl ,", run: () => useStore.setState({ dialog: { kind: "prefs" } }) },
+    { group: "App", label: "Larger interface", run: () => stepUiScale(1) },
+    { group: "App", label: "Smaller interface", run: () => stepUiScale(-1) },
+    { group: "App", label: "Interface size 100%", run: () => usePrefs.getState().setPref("uiScale", 1) },
     { group: "Board", label: "Undo", kbd: "Ctrl Z", run: () => undo() },
     { group: "Board", label: "Redo", kbd: "Ctrl Y", run: () => redo() },
     { group: "Board", label: "Toggle light / dark theme", run: () => setTheme(s.theme === "dark" ? "light" : "dark") },

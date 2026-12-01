@@ -1,6 +1,7 @@
 import {
   Background,
   BaseEdge,
+  ControlButton,
   Controls,
   EdgeLabelRenderer,
   EdgeProps,
@@ -10,14 +11,16 @@ import {
   ReactFlow,
   useNodesState,
   useReactFlow,
+  useViewportStore,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { isTauri } from "../kernel/client";
 import { layoutBoard } from "../layout";
 import { usePrefs } from "../prefs";
 import { importFile, newCalc, newTable, openBoard } from "../actions";
 import { cmd, useStore } from "../store";
+import { levelAtOrBelow, MAX_ZOOM, MIN_ZOOM, nearestLevel, setZoomSource, stepLevel } from "../zoom";
 import { CalcNode, PlotNode, TableNode } from "./Cards";
 import { I } from "./icons";
 
@@ -50,18 +53,48 @@ function LineageEdge(p: EdgeProps) {
 }
 
 const edgeTypes = { lineage: LineageEdge };
-export const MIN_ZOOM = 0.1;
-export const MAX_ZOOM = 1.6;
 
-/** Fit every card, using the positions and sizes the kernel knows (cards off screen are not measured). */
+/** Draw the board's zoom with CSS `zoom` instead of React Flow's `scale()` transform.
+ *  WebKitGTK puts the board in a GPU layer (it holds canvases) and draws that layer at
+ *  100%, so under `scale()` every card title, icon and label was a stretched bitmap;
+ *  `zoom` lays the cards out again at the zoomed size, so text stays sharp. The flow's own
+ *  transform (pointer and drag maths) is unchanged; styles.css applies these variables. */
+function ViewportZoom({ wrap }: { wrap: React.RefObject<HTMLDivElement | null> }) {
+  const [x, y, z] = useViewportStore((s) => s.transform);
+  useLayoutEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    el.style.setProperty("--vp-zoom", String(z));
+    // lengths on a zoomed element are zoomed too, so the offset is given in its own units
+    el.style.setProperty("--vp-x", `${x / z}px`);
+    el.style.setProperty("--vp-y", `${y / z}px`);
+  }, [x, y, z]);
+  return null;
+}
+
+/** Fit every card, using the positions and sizes the kernel knows (cards off screen are not
+ *  measured), at the largest zoom level that shows them all. */
 function fitAll(rf: ReturnType<typeof useReactFlow>) {
   const cards = useStore.getState().board.cards;
-  if (!cards.length) return;
+  const el = document.querySelector(".board-wrap") as HTMLElement | null;
+  if (!cards.length || !el) return;
   const x0 = Math.min(...cards.map((c) => c.x));
   const y0 = Math.min(...cards.map((c) => c.y));
   const x1 = Math.max(...cards.map((c) => c.x + c.w));
   const y1 = Math.max(...cards.map((c) => c.y + c.h));
-  rf.fitBounds({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, { padding: "6%", duration: 220 });
+  const W = el.clientWidth,
+    H = el.clientHeight;
+  const fit = Math.min((W * 0.88) / Math.max(1, x1 - x0), (H * 0.88) / Math.max(1, y1 - y0));
+  const z = levelAtOrBelow(Math.min(1, fit));
+  rf.setViewport({ x: W / 2 - ((x0 + x1) / 2) * z, y: H / 2 - ((y0 + y1) / 2) * z, zoom: z }, { duration: 220 });
+}
+
+/** Zoom to `z` keeping the board point under (px, py) in place. */
+function zoomAround(rf: ReturnType<typeof useReactFlow>, z: number, px: number, py: number) {
+  const vp = rf.getViewport();
+  if (z === vp.zoom) return;
+  // instant: an animation would leave the zoom between levels for the next key press
+  rf.setViewport({ x: px - ((px - vp.x) * z) / vp.zoom, y: py - ((py - vp.y) * z) / vp.zoom, zoom: z });
 }
 
 export function Board() {
@@ -72,6 +105,7 @@ export function Board() {
   const rf = useReactFlow();
   const minimap = usePrefs((p) => p.minimap);
   const snap = usePrefs((p) => p.snapToGrid);
+  useEffect(() => setZoomSource(() => rf.getViewport().zoom), [rf]);
   if (import.meta.env.DEV) (window as any).__st = { rf, useStore };
 
   // sync nodes from the kernel's board, keeping local positions while dragging
@@ -132,32 +166,34 @@ export function Board() {
 
   // Zoom is for the board only: Ctrl/⌘ + wheel or a touchpad pinch anywhere over the board
   // (cards included) zooms around the pointer, and the page itself never zooms.
+  // Zoom moves between fixed levels: the wheel adds up its scrolling and takes one level
+  // per notch (a touchpad needs a longer swipe), a pinch snaps to the level nearest its scale.
   const wrap = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    let acc = 0;
+    let accAt = 0;
     const onWheel = (e: WheelEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
       const el = wrap.current;
       if (!el || !el.contains(e.target as globalThis.Node)) return;
-      const r = el.getBoundingClientRect();
-      const vp = rf.getViewport();
-      const speed = usePrefs.getState().zoomSpeed;
       const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
-      const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, vp.zoom * Math.exp(-e.deltaY * unit * 0.0025 * speed)));
-      const px = e.clientX - r.left,
-        py = e.clientY - r.top;
-      rf.setViewport({ x: px - ((px - vp.x) * z) / vp.zoom, y: py - ((py - vp.y) * z) / vp.zoom, zoom: z });
+      if (e.timeStamp - accAt > 400) acc = 0; // a new gesture
+      accAt = e.timeStamp;
+      acc += e.deltaY * unit * usePrefs.getState().zoomSpeed;
+      if (Math.abs(acc) < 50) return;
+      const dir = acc < 0 ? 1 : -1;
+      acc = 0;
+      const r = el.getBoundingClientRect();
+      zoomAround(rf, stepLevel(rf.getViewport().zoom, dir), e.clientX - r.left, e.clientY - r.top);
     };
     window.addEventListener("wheel", onWheel, { passive: false, capture: true });
     const onZoomKey = (e: Event) => {
       const what = (e as CustomEvent).detail as "in" | "out" | "reset";
       const el = wrap.current;
       if (!el) return;
-      const vp = rf.getViewport();
-      const z = what === "reset" ? 1 : Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, vp.zoom * (what === "in" ? 1.2 : 1 / 1.2)));
-      const px = el.clientWidth / 2,
-        py = el.clientHeight / 2;
-      rf.setViewport({ x: px - ((px - vp.x) * z) / vp.zoom, y: py - ((py - vp.y) * z) / vp.zoom, zoom: z }, { duration: 120 });
+      const z = what === "reset" ? 1 : stepLevel(rf.getViewport().zoom, what === "in" ? 1 : -1);
+      zoomAround(rf, z, el.clientWidth / 2, el.clientHeight / 2);
     };
     window.addEventListener("st-zoom", onZoomKey);
     // desktop: touchpad pinch arrives from the shell (WebKitGTK would otherwise zoom the page)
@@ -182,8 +218,9 @@ export function Board() {
             py = (p.y ?? 0) - r.top;
           if (px < 0 || py < 0 || px > r.width || py > r.height) return; // pinch outside the board
           const k = Math.pow(p.scale ?? 1, usePrefs.getState().zoomSpeed);
-          const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, base.zoom * k));
-          rf.setViewport({ x: px - ((px - base.x) * z) / base.zoom, y: py - ((py - base.y) * z) / base.zoom, zoom: z });
+          const z = nearestLevel(base.zoom * k);
+          if (z !== rf.getViewport().zoom)
+            rf.setViewport({ x: px - ((px - base.x) * z) / base.zoom, y: py - ((py - base.y) * z) / base.zoom, zoom: z });
         });
       });
     return () => {
@@ -220,7 +257,7 @@ export function Board() {
     const sx = c.x * vp.zoom + vp.x,
       sy = c.y * vp.zoom + vp.y;
     const off = sx > el.clientWidth - 60 || sy > el.clientHeight - 60 || sx + c.w * vp.zoom < 60 || sy + c.h * vp.zoom < 60;
-    if (off) rf.setCenter(c.x + c.w / 2, c.y + c.h / 2, { zoom: Math.max(vp.zoom, 0.6), duration: 300 });
+    if (off) rf.setCenter(c.x + c.w / 2, c.y + c.h / 2, { zoom: Math.max(vp.zoom, 0.67), duration: 300 });
   }, [selected]);
 
   return (
@@ -233,6 +270,8 @@ export function Board() {
         onNodesChange={onNodesChange}
         onNodeDragStop={(_, n) => cmd("move_card", { card: n.id, x: Math.round(n.position.x), y: Math.round(n.position.y) })}
         onPaneClick={() => useStore.setState({ selected: null, selectedCol: null })}
+        // the header is a drag handle, so the card's own mousedown never sees a click there
+        onNodeClick={(_, n) => useStore.getState().selected !== n.id && useStore.setState({ selected: n.id })}
         minZoom={MIN_ZOOM}
         maxZoom={MAX_ZOOM}
         defaultViewport={{ x: 40, y: 40, zoom: 0.9 }}
@@ -253,11 +292,21 @@ export function Board() {
         forceColorMode={theme}
         onlyRenderVisibleElements
       >
+        <ViewportZoom wrap={wrap} />
         <Background gap={24} size={1.4} />
-        <Controls showInteractive={false} position="bottom-left" />
+        <Controls showInteractive={false} showZoom={false} showFitView={false} position="bottom-left">
+          <ControlButton title="Zoom in (Ctrl +)" aria-label="Zoom in" onClick={() => window.dispatchEvent(new CustomEvent("st-zoom", { detail: "in" }))}>
+            +
+          </ControlButton>
+          <ControlButton title="Zoom out (Ctrl −)" aria-label="Zoom out" onClick={() => window.dispatchEvent(new CustomEvent("st-zoom", { detail: "out" }))}>
+            −
+          </ControlButton>
+          <ControlButton title="Fit the board (Shift F)" aria-label="Fit the board" onClick={() => window.dispatchEvent(new Event("st-fit"))}>
+            <I.target />
+          </ControlButton>
+        </Controls>
         {minimap && <MiniMap
           pannable
-          zoomable
           position="bottom-right"
           nodeColor={(n) => (n.type === "table" ? (cards.find((c) => c.id === n.id) as any)?.derived ? "var(--st-orange)" : "var(--st-green)" : n.type === "plot" ? "var(--st-orange)" : "var(--st-muted)")}
           maskColor="rgba(0,0,0,0.25)"

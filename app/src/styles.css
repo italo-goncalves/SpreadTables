@@ -100,7 +100,10 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .react-flow__controls { box-shadow: var(--st-shadow) !important; border-radius: 8px; overflow: hidden; }
 .react-flow__controls-button { background: var(--st-surface) !important; border-bottom: 1px solid var(--st-line) !important; fill: var(--st-text) !important; }
 .react-flow__controls-button:hover { background: var(--st-surface-2) !important; }
+.react-flow__controls-button { color: var(--st-text); font-size: 15px; }
 .react-flow__node { cursor: default; }
+/* the board's zoom, drawn with CSS zoom so cards stay sharp (Board.tsx ViewportZoom) */
+.board-wrap .react-flow__viewport { transform: none !important; translate: var(--vp-x, 0) var(--vp-y, 0); zoom: var(--vp-zoom, 1); }
 .react-flow__resize-control.handle { width: 8px; height: 8px; border-radius: 2px; background: var(--st-surface); border: 1px solid var(--st-green); }
 .react-flow__resize-control.line { border-color: transparent; }
 .react-flow__handle { opacity: 0; pointer-events: none; }
@@ -416,3 +419,4 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .find-bar .btn.toggle { height: 24px; padding: 0 7px; font-size: 11px; }
 .find-bar .btn.toggle.on { background: var(--st-orange-chip); color: var(--st-orange); }
 .notice.err { background: rgba(255, 107, 107, 0.14); }
+.toast-action { margin-left: 10px; height: 22px; }

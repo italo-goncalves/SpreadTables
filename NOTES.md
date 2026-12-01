@@ -97,8 +97,8 @@ spec, the spec is not yet updated; this file is the record.
   card brightens its lineage edges and outlines connected cards.
 - **Pinning calc values as big tiles** was not built; calc cards show name, formula and
   value.
-- Board zoom is limited to 1.6× because canvas grids get soft when scaled up (the
-  zoom-blur risk in SPEC §3); at 1.0 and below they are sharp.
+- Board zoom goes up to 2× and stays sharp: see "Zoom levels, interface size, Delete key"
+  below (it used to stop at 1.6×, with canvas grids going soft above 1.0).
 - Both builds use the same in-app file dialog (folder listings come from the kernel), so
   they look and behave alike; the desktop build also accepts files dragged onto the window.
   The dialog has places (Home, Desktop, Documents, Downloads, Samples, Computer),
@@ -127,10 +127,10 @@ spec, the spec is not yet updated; this file is the record.
   lone cards go in a row underneath. It is one undo step. Code: `app/src/layout.ts`.
 - **Resizing** works on every card from any edge or corner; handles appear on hover. A
   resize is not an undo step, like moving.
-- **Preferences** (`Ctrl ,`, gear icon): theme, table font size (rows and headers scale
-  with it), side-panel font size, significant digits for decimals (applied by the kernel
-  when formatting), column statistics on by default, minimap, snap to grid, zoom speed.
-  Stored in the web view's local storage.
+- **Preferences** (`Ctrl ,`, gear icon): theme, interface size, significant digits for
+  decimals (applied by the kernel when formatting), column statistics on by default,
+  minimap, snap to grid, zoom speed. Stored in the web view's local storage. (The table
+  and side-panel font sizes were replaced by the interface size on 2026-12-01.)
 - **Window icon on GNOME/Wayland.** The shell matches a window to a desktop entry by
   app id. Tauri now sets the GTK app id to the identifier `org.spreadtables.SpreadTables`,
   the .deb's desktop entry carries `StartupWMClass=org.spreadtables.SpreadTables`, and for
@@ -275,6 +275,42 @@ browser blocks clipboard writes); copy and paste use Glide's own handlers.
   the drive (`app/src/paths.ts`).
 - **Not verified:** nothing here has run on Windows yet; the first workflow run is the
   first Windows build. The installer is unsigned (SmartScreen warns).
+
+## Zoom levels, interface size, Delete key (2026-12-01)
+
+- **Zoom levels.** The board zooms between fixed levels: 10, 25, 33, 50, 67, 75, 90, 100,
+  110, 125, 150, 175 and 200%. A wheel notch, `Ctrl +` / `Ctrl −` and the + / − buttons
+  move one level; a touchpad swipe has to scroll about half a notch per level; a pinch
+  snaps to the level nearest its scale. Fitting the board picks the largest level that
+  shows every card (at most 100%). The minimap no longer zooms.
+- **Why it was blurry.** The board scales cards with a CSS transform. DOM text is laid
+  out again at the new size, but the table grids and Vega plots are canvases drawn at the
+  screen's pixel ratio, so above 100% the transform stretched their bitmaps.
+  `app/src/zoom.ts` now makes `window.devicePixelRatio` report the screen's ratio × the
+  zoom level (never less than the screen's ratio), and grids and plots redraw when the
+  level changes: the grid through a new theme object, Vega by rebuilding its renderer
+  (`_resetRenderer`, a private method, because Vega resizes its canvas only when the
+  plot's size changes). The grid rounds the ratio up, so on a 1× screen every level above
+  100% draws at 2×.
+- **Card titles and icons** were still soft when zoomed in on the desktop app: WebKitGTK
+  puts the board in a GPU layer (it contains canvases) and draws that layer at 100%, so
+  React Flow's `scale()` transform stretched every card's DOM text and icons. The board now
+  draws its zoom with CSS `zoom` on the viewport (`ViewportZoom` in `Board.tsx` sets CSS
+  variables, `styles.css` replaces the transform), which lays the cards out again at the
+  zoomed size. React Flow's own transform, used for pointer and drag maths, is unchanged;
+  WebKitGTK 2.52 and Chromium report the same element geometry under `zoom` as under
+  `scale()`. Checked by snapshotting the app in a WebKitGTK view at 50, 125 and 200%.
+- **Interface size** (Preferences; palette: Larger / Smaller interface, Interface size
+  100%): 80–150%, for text and layout of the whole app, tables included. The desktop app
+  zooms its web view (`Webview.setZoom`, permission `core:webview:allow-set-webview-zoom`),
+  which lays everything out again, so it stays sharp; a plain browser gets CSS `zoom` on
+  the page. The pixel-ratio override multiplies by the interface size too.
+- **Delete key** deletes the selected card at once, with an Undo button in the toast
+  (`Ctrl Z` works too); the card menus still ask first. When a table's grid has the
+  focus, Delete clears cells as before. Clicking a card's header now selects the card:
+  the header is the drag handle, so the card's own mousedown never saw those clicks.
+- **Not verified:** the desktop web view zoom and the WebKitGTK pixel ratio were checked
+  only in the browser build (Chromium).
 
 ## Known gaps
 

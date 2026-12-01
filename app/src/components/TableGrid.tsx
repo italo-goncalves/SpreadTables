@@ -14,10 +14,12 @@ import "@glideapps/glide-data-grid/dist/index.css";
 import { tableFromIPC } from "apache-arrow";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { kernel } from "../kernel/client";
-import { gridMetrics, usePrefs } from "../prefs";
+import { gridMetrics, TABLE_FONT, usePrefs } from "../prefs";
 import { cmd, MenuItem, statsOn, useStore } from "../store";
 import type { ColumnMeta, TableMeta } from "../types";
 import { nextSort } from "../view";
+import { nearestLevel } from "../zoom";
+import { useViewportStore as useFlowStore } from "@xyflow/react";
 import { currentCell, matcher, openFind, useFind, useGoto } from "./FindBar";
 import { columnMenu, rowMenu } from "./menus";
 
@@ -42,7 +44,7 @@ const caches = new Map<string, Cache>();
 const autoWidths = new Map<string, Record<string, number>>();
 
 function fitWidths(cardId: string, cols: ColumnMeta[], rows: Row[]) {
-  const cw = gridMetrics(usePrefs.getState().tableFont).charW;
+  const cw = gridMetrics(TABLE_FONT).charW;
   const w = autoWidths.get(cardId) ?? {};
   let changed = false;
   for (const c of cols) {
@@ -159,7 +161,9 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
   const [selection, setSelection] = useState<GridSelection>({ columns: CompactSelection.empty(), rows: CompactSelection.empty() });
   const theme = useStore((s) => s.theme);
   const highlight = useStore((s) => s.highlight);
-  const font = usePrefs((p) => p.tableFont);
+  const font = TABLE_FONT;
+  // a new zoom level redraws the canvas at the resolution it is shown at (zoom.ts)
+  const zoomLevel = useFlowStore((s) => nearestLevel(s.transform[2]));
   const digits = usePrefs((p) => p.digits);
   usePrefs((p) => p.statsByDefault);
   const metrics = gridMetrics(font);
@@ -170,7 +174,7 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
   }, [font]);
   const selectedCol = useStore((s) => s.selectedCol);
   const visible = useRef<Rectangle>({ x: 0, y: 0, width: 10, height: 40 });
-  const gridTheme = useMemo(() => readTheme(font), [theme, font]);
+  const gridTheme = useMemo(() => readTheme(font), [theme, font, zoomLevel]);
   const cols = meta.columns;
   const editable = !meta.derived;
   const [summary, setSummary] = useState<Record<string, any> | null>(null);

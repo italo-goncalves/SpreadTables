@@ -9,6 +9,8 @@ import { Dialogs } from "./dialogs/Dialogs";
 import { isTauri } from "./kernel/client";
 import { card, redo, undo, useStore } from "./store";
 import { openFind } from "./components/FindBar";
+import { deleteCardNow } from "./actions";
+import { applyUiScale, usePrefs } from "./prefs";
 
 function isTyping(e: KeyboardEvent) {
   const t = e.target as HTMLElement | null;
@@ -33,6 +35,9 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
+
+  const uiScale = usePrefs((p) => p.uiScale);
+  useEffect(() => applyUiScale(uiScale), [uiScale]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -105,6 +110,13 @@ export default function App() {
         window.dispatchEvent(new Event("st-fit"));
       } else if (e.shiftKey && k === "l" && !mod) {
         window.dispatchEvent(new Event("st-arrange"));
+      } else if (k === "delete" && !mod && !e.shiftKey && !e.altKey) {
+        // the selected card, unless a grid has the focus (there Delete clears cells)
+        const sel = useStore.getState().selected;
+        if (sel && !(e.target as HTMLElement | null)?.closest?.(".card-body")) {
+          e.preventDefault();
+          deleteCardNow(sel);
+        }
       }
     };
     window.addEventListener("keydown", onKey);

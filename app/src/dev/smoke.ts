@@ -215,7 +215,7 @@ export async function runSmoke(boardPath: string): Promise<SmokeReport> {
     // ---- preferences at their extremes, both themes, layout
     const p = usePrefs.getState();
     for (const [k, v] of [
-      ["tableFont", 20], ["tableFont", 10], ["panelFont", 18], ["panelFont", 11], ["digits", 3], ["digits", 12],
+      ["uiScale", 1.5], ["uiScale", 0.8], ["uiScale", 1], ["digits", 3], ["digits", 12],
       ["statsByDefault", true], ["minimap", false], ["snapToGrid", true], ["zoomSpeed", 2],
     ] as const) {
       p.setPref(k as any, v as any);
