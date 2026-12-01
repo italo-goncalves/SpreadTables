@@ -205,7 +205,8 @@ export interface BoardMeta {
 export interface Hello {
   version: string;
   keywords: string[];
-  functions: Record<string, { category: string; min: number; max: number; kw: string[] }>;
+  functions: Record<string, { category: string; min: number; max: number; kw: string[]; syntax?: string; description?: string; example?: string }>;
+  categories?: Record<string, string>; // category -> heading, in help order
   aggs: string[];
   marks: string[];
   cwd: string;

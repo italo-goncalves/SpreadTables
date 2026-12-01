@@ -426,3 +426,18 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
   .topbar .btn:not(.icon) { font-size: 0; gap: 0; padding: 0 7px; }
   .topbar .btn:not(.icon) .kbd { display: none; }
 }
+
+/* function help: hover tooltip, suggestion footer, help page */
+.fn-tip { position: fixed; z-index: 200; max-width: 350px; padding: 8px 10px; background: var(--st-raised); border: 1px solid var(--st-line-strong); border-radius: 8px; box-shadow: var(--st-shadow-pop); font-size: 12px; pointer-events: none; }
+.fn-tip-syntax { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.fx-suggest .fx-suggest-doc { display: block; cursor: default; border-top: 1px solid var(--st-line); margin-top: 4px; padding-top: 6px; font-size: 11.5px; }
+.fx-suggest .fx-suggest-doc:hover { background: none; }
+.fx-suggest-doc .tk-func { display: block; margin-bottom: 2px; }
+.fx-msg-row { display: flex; gap: 8px; align-items: flex-start; }
+.fx-msg-row .fx-msg { flex: 1; min-width: 0; }
+.link-btn { background: none; border: 0; padding: 0; margin-top: 4px; color: var(--st-green); font-size: 11.5px; cursor: pointer; }
+.link-btn:hover { text-decoration: underline; }
+.fn-help { max-height: 60vh; overflow: auto; }
+.fn-help h4 { margin: 14px 0 6px; }
+.fn-help-row { display: grid; grid-template-columns: minmax(180px, 38%) 1fr; gap: 12px; padding: 6px 0; border-top: 1px solid var(--st-line); font-size: 12.5px; }
+.fn-help-row .tk-func { word-break: break-word; }

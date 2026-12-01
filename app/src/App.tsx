@@ -1,4 +1,5 @@
 import { ReactFlowProvider } from "@xyflow/react";
+import { openFunctionHelp } from "./formula/FunctionHelp";
 import { useEffect, useState } from "react";
 import { closeTab, cycleTab, importFile, newBoard, openBoard, openPath, saveBoard } from "./actions";
 import { Board } from "./components/Board";
@@ -61,6 +62,11 @@ export default function App() {
           e.preventDefault();
           openFind(sel);
         }
+        return;
+      }
+      if (k === "f1") {
+        e.preventDefault();
+        openFunctionHelp();
         return;
       }
       if (mod && k === ",") {

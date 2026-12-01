@@ -27,6 +27,7 @@ import { stepUiScale, usePrefs } from "../prefs";
 import { card as getCard, cmd, dismissToast, redo, S, setTheme, tables, toggleStats, undo, useStore } from "../store";
 import type { TableMeta } from "../types";
 import { openFind } from "./FindBar";
+import { openFunctionHelp } from "../formula/FunctionHelp";
 import { I } from "./icons";
 import { basename } from "../paths";
 
@@ -133,6 +134,9 @@ export function TopBar() {
       <button className="btn icon" title="Python console" onClick={() => useStore.setState({ dialog: { kind: "console" } })}>
         <I.console />
       </button>
+      <button className="btn icon" title="Formula functions: every function by category (F1)" onClick={() => openFunctionHelp()}>
+        <I.help />
+      </button>
       <button className="btn icon" title="Preferences (Ctrl ,)" onClick={() => useStore.setState({ dialog: { kind: "prefs" } })}>
         <I.gear />
       </button>
@@ -192,17 +196,21 @@ export function MenuLayer() {
   useEffect(() => {
     if (!m) return;
     const close = () => useStore.setState({ menu: null });
+    // in the capture phase: the board's pan and drag handlers stop pointer events from bubbling
+    const outside = (e: Event) => !ref.current?.contains(e.target as Node) && close();
     const t = setTimeout(() => {
-      window.addEventListener("mousedown", close);
-      window.addEventListener("wheel", close);
+      window.addEventListener("pointerdown", outside, true);
+      window.addEventListener("wheel", outside, true);
     });
     const k = (e: KeyboardEvent) => e.key === "Escape" && close();
     window.addEventListener("keydown", k);
+    window.addEventListener("blur", close);
     return () => {
       clearTimeout(t);
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("wheel", close);
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("wheel", outside, true);
       window.removeEventListener("keydown", k);
+      window.removeEventListener("blur", close);
     };
   }, [m]);
   useEffect(() => {
@@ -291,6 +299,7 @@ function paletteItems(): PaletteItem[] {
     { group: "Board", label: "New blank table…", run: () => newTable() },
     { group: "Board", label: "New calc table…", run: () => newCalcTable() },
     { group: "Board", label: "Board functions…", run: () => openFunctions() },
+    { group: "Help", label: "Formula functions (every function by category)", run: () => openFunctionHelp() },
     { group: "Board", label: "Solver…", run: () => openSolver() },
     { group: "Board", label: "New calc card", run: () => newCalc() },
     { group: "Board", label: "Fit board in view", kbd: "Shift F", run: () => window.dispatchEvent(new Event("st-fit")) },

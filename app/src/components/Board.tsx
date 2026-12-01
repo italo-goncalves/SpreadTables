@@ -6,9 +6,12 @@ import {
   EdgeLabelRenderer,
   EdgeProps,
   getBezierPath,
+  InternalNode,
   MiniMap,
   Node,
+  Position,
   ReactFlow,
+  useInternalNode,
   useNodesState,
   useReactFlow,
   useViewportStore,
@@ -21,13 +24,35 @@ import { usePrefs } from "../prefs";
 import { importFile, newCalc, newTable, openBoard } from "../actions";
 import { cmd, useStore } from "../store";
 import { levelAtOrBelow, MAX_ZOOM, MIN_ZOOM, nearestLevel, setZoomSource, stepLevel } from "../zoom";
+import { nearestSides, Rect, Side } from "../edgeSides";
 import { CalcNode, PlotNode, TableNode } from "./Cards";
 import { I } from "./icons";
 
 const nodeTypes = { table: TableNode, plot: PlotNode, calc: CalcNode };
 
+const POSITION: Record<Side, Position> = { left: Position.Left, right: Position.Right, top: Position.Top, bottom: Position.Bottom };
+
+function rectOf(n: InternalNode): Rect {
+  return { ...n.internals.positionAbsolute, w: n.measured.width ?? n.width ?? 0, h: n.measured.height ?? n.height ?? 0 };
+}
+
+/** An arrow between the nearest sides of its two cards, so it stays short wherever they sit. */
 function LineageEdge(p: EdgeProps) {
-  const [path, lx, ly] = getBezierPath({ ...p, curvature: 0.35 });
+  const src = useInternalNode(p.source);
+  const dst = useInternalNode(p.target);
+  const ends = src && dst ? nearestSides(rectOf(src), rectOf(dst)) : null;
+  const [path, lx, ly] = getBezierPath({
+    ...p,
+    ...(ends && {
+      sourceX: ends.from.x,
+      sourceY: ends.from.y,
+      sourcePosition: POSITION[ends.from.side],
+      targetX: ends.to.x,
+      targetY: ends.to.y,
+      targetPosition: POSITION[ends.to.side],
+    }),
+    curvature: 0.35,
+  });
   const active = useStore((s) => s.selected === p.source || s.selected === p.target);
   const d = p.data as { label: string; kind: string };
   return (
@@ -261,7 +286,18 @@ export function Board() {
   }, [selected]);
 
   return (
-    <div className="board-wrap" ref={wrap}>
+    <div
+      className="board-wrap"
+      ref={wrap}
+      // the board's pan and drag handlers cancel the browser's own focus change, so a field
+      // being edited on a card would keep the focus: clicking anywhere else ends the edit
+      onPointerDownCapture={(e) => {
+        const a = document.activeElement as HTMLElement | null;
+        if (!a || !wrap.current?.contains(a) || !a.matches("input, textarea, [contenteditable]")) return;
+        const box = a.closest(".fx-wrap") ?? a;
+        if (!box.contains(e.target as globalThis.Node)) a.blur();
+      }}
+    >
       <ReactFlow
         nodes={nodes}
         edges={edges}
