@@ -462,3 +462,17 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .choice-list { max-height: 180px; overflow: auto; margin-top: 4px; font-size: 12.5px; }
 .choice-list div { padding: 3px 8px; border-radius: 4px; cursor: pointer; }
 .choice-list div.on, .choice-list div:hover { background: var(--st-surface-2); }
+
+/* cleaning: the column profile, Similar values groups, Cleaned table steps */
+.profile { margin-top: 12px; border-top: 1px solid var(--st-line); padding-top: 8px; }
+.profile-head { display: flex; justify-content: space-between; align-items: baseline; font-weight: 600; font-size: 12px; margin-bottom: 4px; }
+.profile-item { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; }
+.profile-item .link-btn { flex: none; margin-top: 0; }
+.similar-list { max-height: 46vh; overflow: auto; }
+.similar-group { padding: 6px 0; border-top: 1px solid var(--st-line); }
+.similar-group.off { opacity: 0.55; }
+.similar-values { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.clean-step { padding: 6px 0; border-top: 1px solid var(--st-line); }
+.clean-step.off { opacity: 0.55; }
+.clean-step-head { display: flex; align-items: center; gap: 6px; }
+.clean-step-head .btn.icon { width: 22px; height: 22px; }

@@ -134,6 +134,8 @@ def _calc_lines(board: Board, c: TableCard, pyn: dict) -> list[str]:
     for u in sorted(units, key=str):
         visit(u)
 
+    if not units:
+        return []
     lines = [f"# {c.name} is a calc table: cells with their own formula are set one by one"]
 
     def cell_line(label: int, col: str, ast: dict | None, value=None, text: str = "") -> list[str]:

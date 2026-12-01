@@ -6,6 +6,7 @@ import { card as getCard, cmd, useStore } from "../store";
 import type { CalcMeta, PlotMeta, TableMeta } from "../types";
 import { I } from "./icons";
 import { basename } from "../paths";
+import { quoteColumn } from "../formula/lexer";
 
 function fmt(v: unknown) {
   if (v === null || v === undefined) return "—";
@@ -39,6 +40,150 @@ function recipeSummary(t: TableMeta) {
     default:
       return [];
   }
+}
+
+const cleanAt = (t: TableMeta, col: string, tab?: "tidy" | "similar" | "regroup" | "split" | "merge") =>
+  useStore.setState({ dialog: { kind: "clean", card: t.id, col, tab } });
+
+/** What looks wrong in a column, each with the cleaning action that fixes it. */
+function Profile({ t, colId }: { t: TableMeta; colId: string }) {
+  const [p, setP] = useState<any>(null);
+  useEffect(() => {
+    kernel.call("column_profile", { card: t.id, col: colId }).then(setP).catch(() => setP(null));
+  }, [t.id, t.version, colId]);
+  if (!p) return null;
+  const name = t.columns.find((c) => c.id === colId)?.name ?? "";
+  const items: { text: React.ReactNode; action?: [string, () => void] }[] = [];
+  if (p.empty) items.push({ text: `${p.empty.toLocaleString()} empty of ${p.rows.toLocaleString()}` });
+  if (p.numbers && p.numbers.share < 1)
+    items.push({ text: <>Mostly numbers; {p.numbers.not_count} are not: <span className="mono">{p.numbers.not.join(", ")}</span></> });
+  if (p.numbers)
+    items.push({
+      text: `Numbers stored as text${p.numbers.comma ? ` (${p.numbers.comma} with a decimal comma)` : ""}`,
+      action: ["Convert", () => cmd("clean_column", { card: t.id, col: colId, text: `=NUMBER(REPLACE(${quoteColumn(name)}, ",", "."))` })],
+    });
+  if (p.spaces) items.push({ text: `${p.spaces} with extra spaces`, action: ["Tidy…", () => cleanAt(t, colId, "tidy")] });
+  if (p.similar_groups) items.push({ text: `${p.similar_groups} groups of values that differ only in case, accents or spaces`, action: ["Similar values…", () => cleanAt(t, colId, "similar")] });
+  if (p.rare && p.unique > 12 && p.rare.small > 3)
+    items.push({ text: `${p.unique} categories; ${p.rare.once} appear once`, action: ["Regroup…", () => cleanAt(t, colId, "regroup")] });
+  if (p.patterns?.rare?.length)
+    items.push({ text: <>Unusual shapes: {p.patterns.rare.map(([k, n]: [string, number]) => <span key={k} className="mono">{JSON.stringify(k)} ({n}) </span>)}</> });
+  if (p.lengths) items.push({ text: <>Unusual lengths: <span className="mono">{p.lengths.odd.join(", ")}</span></> });
+  if (p.outliers && p.outliers.low + p.outliers.high)
+    items.push({
+      text: (
+        <>
+          {p.outliers.low + p.outliers.high} outside the usual range ({fmt(p.outliers.fences[0])} to {fmt(p.outliers.fences[1])}):{" "}
+          <span className="mono">{p.outliers.examples.map(fmt).join(", ")}</span>
+        </>
+      ),
+    });
+  if (p.uncovered?.values.length)
+    items.push({
+      text: (
+        <>
+          {p.uncovered.values.length} not in <span className="tk-board">{p.uncovered.map_name}</span>: <span className="mono">{p.uncovered.values.slice(0, 8).join(", ")}</span>
+        </>
+      ),
+      action: ["Add to mapping", () => cmd("add_to_mapping", { card: p.uncovered.map, values: p.uncovered.values })],
+    });
+  return (
+    <div className="profile">
+      <div className="profile-head">
+        Profile
+        <button className="link-btn" onClick={() => cleanAt(t, colId)}>
+          Clean…
+        </button>
+      </div>
+      {items.length === 0 && <div className="muted small">Nothing unusual.</div>}
+      {items.map((it, i) => (
+        <div key={i} className="profile-item small">
+          <span>{it.text}</span>
+          {it.action && (
+            <button className="link-btn" onClick={it.action[1]}>
+              {it.action[0]}
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A Cleaned table's steps: what each changed, switch on or off, reorder, delete. */
+function CleanSteps({ t }: { t: TableMeta }) {
+  const steps = t.clean ?? [];
+  const [edit, setEdit] = useState<number | null>(null);
+  const [text, setText] = useState("");
+  const src = getCard(t.origin.recipe?.inputs[0]);
+  return (
+    <div className="insp-sec">
+      <h4>Cleaning steps</h4>
+      <div className="muted small" style={{ marginBottom: 8 }}>
+        Applied in order to a copy of {src?.name ?? "the source"}, which keeps its original values.
+      </div>
+      {steps.length === 0 && <div className="muted small">No steps yet. Clean a column (header menu › Clean…) to add one.</div>}
+      {steps.map((st, i) => (
+        <div key={i} className={`clean-step${st.enabled ? "" : " off"}`}>
+          <div className="clean-step-head">
+            <input type="checkbox" checked={st.enabled} title="Switch this step on or off" onChange={(e) => cmd("edit_clean_step", { card: t.id, index: i, enabled: e.target.checked })} />
+            <span className="small">
+              {st.kind === "column" ? (
+                <>
+                  <span className="tk-column mono">[{st.name}]</span> {st.replace ? "replaced" : "added"}
+                  {st.changed != null && ` · ${st.changed.toLocaleString()} value${st.changed === 1 ? "" : "s"} changed`}
+                </>
+              ) : (
+                <>
+                  {st.what === "near_duplicates" ? "Near-duplicate rows removed" : st.keep === "bad" ? "Only rows breaking a rule" : "Rows breaking a rule removed"}
+                  {st.removed != null && ` · ${st.removed.toLocaleString()} row${st.removed === 1 ? "" : "s"}`}
+                </>
+              )}
+            </span>
+            <span className="spacer" />
+            <button className="btn icon" title="Earlier" disabled={i === 0} onClick={() => cmd("move_clean_step", { card: t.id, index: i, to: i - 1 })}>
+              ↑
+            </button>
+            <button className="btn icon" title="Later" disabled={i === steps.length - 1} onClick={() => cmd("move_clean_step", { card: t.id, index: i, to: i + 1 })}>
+              ↓
+            </button>
+            <button className="btn icon" title="Delete this step" onClick={() => cmd("delete_clean_step", { card: t.id, index: i })}>
+              <I.close />
+            </button>
+          </div>
+          {st.kind === "column" &&
+            (edit === i ? (
+              <FormulaInput
+                value={text}
+                onChange={setText}
+                card={t.id}
+                compact
+                autoFocus
+                submitOnBlur
+                onCancel={() => setEdit(null)}
+                onSubmit={() => {
+                  setEdit(null);
+                  if (text !== st.text) cmd("edit_clean_step", { card: t.id, index: i, text });
+                }}
+              />
+            ) : (
+              <div
+                className="mono small muted"
+                style={{ cursor: "text", wordBreak: "break-all" }}
+                title="Click to edit"
+                onClick={() => {
+                  setText(st.text ?? "");
+                  setEdit(i);
+                }}
+              >
+                {st.text}
+              </div>
+            ))}
+          {st.error && <div className="fx-msg err">⚠ {st.error}</div>}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function ColumnSection({ t, colId }: { t: TableMeta; colId: string }) {
@@ -171,6 +316,7 @@ function ColumnSection({ t, colId }: { t: TableMeta; colId: string }) {
           <I.filter /> Filter
         </button>
       </div>
+      <Profile t={t} colId={c.id} />
     </div>
   );
 }
@@ -320,13 +466,16 @@ function TableInspector({ t }: { t: TableMeta }) {
       </div>
       {selCol?.card === t.id && <ColumnSection t={t} colId={selCol.col} />}
       {t.calc && <CalcTableSection t={t} />}
+      {t.origin.recipe?.op === "clean" && <CleanSteps t={t} />}
       {t.derived && (
         <div className="insp-sec">
           <h4>
             Recipe
-            <button className="btn outline" onClick={() => reshape(String(t.origin.recipe!.op), t.origin.recipe!.inputs[0], t.id)}>
-              Edit
-            </button>
+            {t.origin.recipe?.op !== "clean" && (
+              <button className="btn outline" onClick={() => reshape(String(t.origin.recipe!.op), t.origin.recipe!.inputs[0], t.id)}>
+                Edit
+              </button>
+            )}
           </h4>
           <div className="kv">
             {recipeSummary(t).map(([k, v]) => (

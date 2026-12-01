@@ -760,7 +760,8 @@ table.
   once").
 - **Similar values:** text values grouped by case, space and accent folding or by edit
   distance; one spelling per group is chosen. The choices go to a **Mapping table**
-  (`from`, `to`) and the new column is a lookup into it. Values a mapping does not cover
+  (`from`, `to`, an ordinary table listing every value) and the new column is a lookup
+  into it. Values a mapping does not cover
   are listed in the cleaned column's profile, with a button that adds them.
 - **Text tidy:** trim, case, spaces, accents, find and replace (regex), as a formula.
 - **Regroup:** rare categories (fewer than N rows, under p%, outside the top K) or chosen

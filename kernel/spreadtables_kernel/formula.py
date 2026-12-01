@@ -1287,6 +1287,22 @@ def _window(kind: str):
     return f
 
 
+def _lump(fn: str):
+    def f(c, n, args, kw):
+        a, k = args[0]
+        if k != "s":
+            raise FormulaError(f"{n['f']} needs a column of this table.", *n["s"])
+        rest = ", ".join(x[0] for x in args[1:])
+        return f"{fn}({a}, {rest})", "s"
+    return f
+
+
+def _helper1(fn: str):
+    def f(c, n, args, kw):
+        return f"{fn}(" + ", ".join(x[0] for x in args) + ")", c.merge([x[1] for x in args], n)
+    return f
+
+
 def _lookup(c, n, args, kw):
     (key, kk) = args[0]
     nk, nv = n["args"][1], n["args"][2]
@@ -1341,6 +1357,12 @@ FUNCTIONS: dict[str, tuple] = {
     "REPLACE": (3, 3, _str_method("{0}.str.replace({1}, {2}, regex=False)", "{0}.replace({1}, {2})"), (), "text"),
     "SPLIT": (3, 3, _str_method("{0}.str.split({1}).str[{2} - 1]", "{0}.split({1})[{2} - 1]"), (), "text"),
     "TEXT": (1, 1, _text, (), "text"),
+    "SQUISH": (1, 1, _str_method("{0}.str.strip().str.replace(r'\\s+', ' ', regex=True)", "' '.join(str({0}).split())"),
+               (), "text"),
+    "PROPER": (1, 1, _str_method("{0}.str.title()", "{0}.title()"), (), "text"),
+    "UNACCENT": (1, 1, _helper1("unaccent"), (), "text"),
+    "NUMBER": (1, 1, _helper1("number"), (), "text"),
+    "REGEXREPLACE": (3, 3, _helper1("re_sub"), (), "text"),
     # dates
     "DATE": (3, 3, _date, (), "date"),
     "YEAR": (1, 1, _datepart("year"), (), "date"),
@@ -1366,6 +1388,8 @@ FUNCTIONS: dict[str, tuple] = {
     "LEAD": (1, 2, _window("LEAD"), ("by",), "window"),
     "ROWNUM": (0, 0, _window("ROWNUM"), ("by",), "window"),
     "PREV": (2, 2, _prev, ("by",), "window"),
+    "LUMP": (2, 3, _lump("lump"), (), "window"),
+    "LUMPMIN": (2, 3, _lump("lump_min"), (), "window"),
     # lookup
     "LOOKUP": (3, 3, _lookup, (), "lookup"),
 }

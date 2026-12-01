@@ -142,8 +142,9 @@ it cleans) or rows removed (near-duplicates, rows breaking a **Validation rule**
 _Avoid_: applied step, transformation
 
 **Mapping table**:
-A small calc table of `from` and `to` values that a cleaned **Column** looks its values
-up in, for **Similar values** and merged categories.
+A small table of `from` and `to` values that a cleaned **Column** looks its values up in,
+for **Similar values** and merged categories. It lists every value, the unchanged ones
+mapped to themselves, so a value it does not list is new.
 _Avoid_: lookup table, dictionary, recode table
 
 **Regroup**:

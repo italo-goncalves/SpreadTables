@@ -127,6 +127,10 @@ export function tableMenu(c: TableMeta): MenuItem[] {
     { label: "Stack with…", onClick: () => reshape("concat", c.id) },
     { label: "Transpose…", onClick: () => reshape("transpose", c.id) },
     { label: "Remove duplicates…", onClick: () => reshape("dedupe", c.id) },
+    { label: "Remove near-duplicate rows…", onClick: () => useStore.setState({ dialog: { kind: "neardup", card: c.id } }) },
+    ...(c.columns.some((x) => x.rule)
+      ? ([{ label: "Rows breaking validation rules", onClick: () => cmd("clean_rows", { card: c.id, what: "invalid", keep: "bad" }) }] as MenuItem[])
+      : []),
     { label: "Summary statistics", onClick: () => summaryStats(c.id) },
     { label: "Current view as new table", disabled: !c.view.sort.length && !Object.keys(c.view.filters).length && !c.view.rows, onClick: () => cmd("apply_view_as_table", { card: c.id }) },
     { label: c.view.rows ? "Edit row filter…" : "Filter rows…", onClick: () => useStore.setState({ dialog: { kind: "rowfilter", card: c.id } }) },
@@ -141,7 +145,9 @@ export function tableMenu(c: TableMeta): MenuItem[] {
       ? ([
           { label: c.frozen ? "Unfreeze (recompute)" : "Freeze", onClick: () => cmd(c.frozen ? "unfreeze" : "freeze", { card: c.id }) },
           { label: "Detach (make editable)", onClick: () => cmd("detach", { card: c.id }) },
-          { label: "Edit recipe…", onClick: () => reshape(String(c.origin.recipe?.op), c.origin.recipe!.inputs[0], c.id) },
+          ...(c.origin.recipe?.op === "clean"
+            ? []
+            : [{ label: "Edit recipe…", onClick: () => reshape(String(c.origin.recipe?.op), c.origin.recipe!.inputs[0], c.id) }]),
         ] as MenuItem[])
       : ([{ label: "Add rows", onClick: () => cmd("insert_rows", { card: c.id, count: 1 }) }] as MenuItem[])),
     ...(c.origin.file && !c.derived ? ([{ label: "Reload from file", onClick: () => reloadTable(c.id) }] as MenuItem[]) : []),
@@ -176,6 +182,11 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
             </Chip>
           )}
           {c.frozen && <Chip cls="muted">frozen</Chip>}
+          {c.clean?.some((s) => s.error) && (
+            <Chip cls="err" title="A cleaning step no longer applies; see the inspector">
+              step warning
+            </Chip>
+          )}
           {c.calc && (
             <Chip cls="muted" title="A calc table: any cell can have its own formula, and formulas reach cells by row name, as in [value]@Revenue.">
               calc table

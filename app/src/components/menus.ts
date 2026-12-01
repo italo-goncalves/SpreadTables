@@ -56,6 +56,7 @@ export function columnMenu(meta: TableMeta, c: ColumnMeta): MenuItem[] {
     { label: "Formula column…", onClick: () => useStore.setState({ dialog: { kind: "formula", card: meta.id } }) },
     { label: "Conditional format…", onClick: () => useStore.setState({ dialog: { kind: "format", card: meta.id, col: c.id } }) },
     { label: "Count duplicates in column", onClick: () => countDuplicates(meta.id, [c.id]) },
+    { label: "Clean…", onClick: () => useStore.setState({ dialog: { kind: "clean", card: meta.id, col: c.id } }) },
     { label: "Statistics", onClick: () => useStore.setState({ selected: meta.id, selectedCol: { card: meta.id, col: c.id } }) },
     "-",
     {

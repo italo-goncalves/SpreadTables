@@ -388,6 +388,31 @@ terms in `GLOSSARY.md`.
   listed in the message. This catches a file whose rows moved, though not a file whose
   rows moved and kept the same values in the edited cells.
 
+## Phase 3: cleaning (2026-12-01)
+
+- **Nothing is cleaned in place** (ADR 0004). `clean_column` adds a formula column right
+  after the column it cleans, or a step to a **Cleaned table** (a derived table, recipe op
+  `clean`, whose steps run in `cleaning.py`). A step's formula names columns as they are at
+  that step, by name, so a step naming a column the source renamed shows a warning and the
+  table still computes. Steps can be switched off, reordered and deleted; each reports how
+  many values changed or rows it removed (text read as numbers counts only values that
+  were not already that number).
+- **Formula columns may sit anywhere** (`after`), and may use any other column of their
+  table; loops are refused by the board's dependency order, as before.
+- **Mapping tables** are ordinary tables, not calc tables, because keys may differ only by
+  case (`gentoo`, `Gentoo`). They list every value of the column, unchanged ones mapped to
+  themselves, so the profile can point at values a mapping does not cover (new spellings
+  after a Reload) and add them.
+- **Similar values** group by a fold (no case, accents, punctuation, extra spaces) and, for
+  spelling, an edit distance of 1 to 3 by length between folded values that start with the
+  same letter, compared pairwise among up to 3,000 distinct values. On auto-mpg it finds
+  exactly chevroelt, toyouta, vokswagen and maxda; chevy, vw and mercedes are merged by
+  hand.
+- **New functions:** `SQUISH UNACCENT PROPER REGEXREPLACE NUMBER LUMP LUMPMIN`.
+- **Samples:** `samples/penguins_messy.csv` (made by `kernel/scripts/make_messy.py`, fixed
+  seed) and `samples/cleaning.stb`, whose Cleaned table gives back the real penguin counts
+  (344 birds; Adelie 152, Gentoo 124, Chinstrap 68).
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.

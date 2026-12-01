@@ -23,7 +23,7 @@ import time
 import traceback
 from typing import Any, Callable
 
-from . import analysis, fileio, formula, function_docs, persist, plots, script
+from . import analysis, cleaning, fileio, formula, function_docs, persist, plots, script
 from . import names as N
 from .board import Board, CommandError, TableCard
 from .edits import EditError
@@ -248,6 +248,12 @@ class Kernel:
 
     def m_changes(self, card: str):
         return self.board.changes(card)
+
+    def m_column_profile(self, card: str, col: str):
+        return cleaning.profile(self.board, card, col)
+
+    def m_similar_values(self, card: str, col: str, method: str = "spelling"):
+        return cleaning.similar_groups(self.board, card, col, method)
 
     def m_lex(self, text: str):
         return [t.to_json() for t in formula.lex(text, keep_space=True)]

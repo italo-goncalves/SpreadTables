@@ -142,6 +142,10 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
             asc = [bool(a) for _, a in sort]
             out = out.sort_values(by, ascending=asc, kind="stable", na_position="last")
             code.append(f"out = out.sort_values({by!r}, ascending={asc!r}, kind='stable', na_position='last')")
+    elif op == "clean":
+        # a Cleaned table: run by the board (its steps are formulas), see cleaning.py
+        out, code, used = r["_clean"]
+        helpers_used |= used
     elif op == "summary":
         out = helpers.summary(inputs[0])
         helpers_used.add("summary")

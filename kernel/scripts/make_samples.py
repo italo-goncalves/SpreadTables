@@ -57,5 +57,46 @@ def penguins() -> None:
     save(b, "penguins.stb")
 
 
+def cleaning() -> None:
+    """Phase 3: the messy penguins cleaned step by step, and auto-mpg's car makes."""
+    from spreadtables_kernel import cleaning as CL
+    b = Board()
+    p = imp(b, "penguins_messy.csv", 40, 40)
+    c = lambda n: col(b, p, n)  # noqa: E731
+    species = CL.similar_groups(b, p, c("species"))["groups"]
+    ct = b.command("map_values", {"card": p, "col": c("species"), "groups": species, "dest": "new"})["card"]
+    b.recompute()
+    island = CL.similar_groups(b, p, c("island"))["groups"]
+    b.command("map_values", {"card": p, "col": c("island"), "groups": island, "dest": "cleaned"})
+    b.command("map_values", {"card": p, "col": c("sex"), "dest": "cleaned",
+                             "groups": [{"to": "male", "values": ["Male", "M", "MALE"]},
+                                        {"to": "female", "values": ["Female", "F", "FEMALE"]}]})
+    b.command("clean_column", {"card": p, "col": c("sex"), "dest": "cleaned",
+                               "text": '=IF([sex] = ".", na, [sex])'})
+    b.command("clean_column", {"card": p, "col": c("bill_length_mm"), "dest": "cleaned",
+                               "text": '=NUMBER(REPLACE([bill_length_mm], ",", "."))'})
+    b.command("clean_rows", {"card": p, "what": "near_duplicates", "dest": "cleaned"})
+    b.recompute()
+    b.cards[ct].x, b.cards[ct].y = 680, 40
+    m = imp(b, "mpg.csv", 40, 900)
+    b.command("clean_column", {"card": m, "col": col(b, m, "name"), "text": '=SPLIT([name], " ", 1)',
+                               "name": "make", "dest": "this"})
+    b.recompute()
+    make = col(b, m, "make")
+    groups = CL.similar_groups(b, m, make)["groups"] + [{"to": "chevrolet", "values": ["chevy"]},
+                                                        {"to": "volkswagen", "values": ["vw"]},
+                                                        {"to": "mercedes-benz", "values": ["mercedes"]}]
+    mc = b.command("map_values", {"card": m, "col": make, "groups": groups, "dest": "new"})["card"]
+    b.command("clean_column", {"card": m, "col": make, "text": "=LUMP([make], 12)", "dest": "cleaned"})
+    b.recompute()
+    b.cards[mc].x, b.cards[mc].y = 680, 900
+    from spreadtables_kernel import board as B
+    for cid, card in b.cards.items():
+        if card.name.endswith(" map"):
+            card.x, card.y = 1320, card.y
+    save(b, "cleaning.stb")
+
+
 if __name__ == "__main__":
     penguins()
+    cleaning()
