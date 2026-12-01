@@ -709,5 +709,121 @@ Settled on 2026-12-01:
 8. **Cell formulas:** only in calc tables (section 8.3), with cells reached by row name
    and column, never by position; ordinary tables keep one rule per column.
 9. **Recurrences:** `PREV` inside a formula column (section 7.8), not cell formulas.
+10. **Scope:** an analysis and data-cleaning workbench for one person; BI features are
+    borrowed for exploration, not for sharing or scheduled reports (section 17).
+11. **Views or code:** every feature is either a view (changes only what is shown) or a
+    card or formula that becomes real pandas code.
+12. **Random draws** only in Sample tables (`docs/adr/0002-…`).
+13. **Simulations** export as a function and a loop (`docs/adr/0003-…`).
+14. **Cleaning** never edits data in place (`docs/adr/0004-…`).
 
 No decisions are open.
+
+## 17. Planned features (phases 1–8)
+
+Settled on 2026-12-01. SpreadTables is a workbench for analysing and cleaning data. Each
+phase is released through `dev` → `main`, tested on a well-known dataset and shown on a
+sample board (17.9). Terms are defined in `GLOSSARY.md`.
+
+### 17.1 Busy indicator, format bar, number formats, validation
+
+- **Busy indicator:** a small spinner in the bottom-right corner of every card being
+  recomputed (tables downstream of a change too, plots and calc cards as well), from the
+  moment a change is sent until its new rows arrive, shown only after about 150 ms. The
+  status bar's kernel dot turns orange while anything computes.
+- **Format bar:** a thin strip under a table card's header, shown while columns or cells
+  are selected, acting on the selected columns: decimals − / +, percent, thousands
+  separator, scientific notation, a unit, the column type, and the validation menu.
+- **Number formats** are part of the view: they change how numbers are shown, never the
+  values, the script or other cards.
+- **Validation rules** (allowed values, a range, required) belong to columns of tables
+  you type into. Typing and pasting are checked against them; a value that breaks a rule
+  is refused with a message naming the rule.
+
+### 17.2 Reload
+
+A source table imported from a file can be read again with the same import options. Edits
+are replayed where their rows and columns still exist; edits that no longer fit are
+listed, never dropped silently. Everything derived recomputes.
+
+### 17.3 Cleaning
+
+Cleaning never edits data in place (ADR 0004): each action adds a formula column (by
+default right after the column it cleans; formula columns may now sit anywhere) or a
+derived table. Each cleaning dialog has a **Put the result in** choice: this table, an
+existing Cleaned table of this table (the default when one exists), or a new Cleaned
+table.
+
+- **Column profile** (column inspector): empty values, values that do not fit the column's
+  type (`"12,5"` in a number column), unusual lengths or patterns, outliers (IQR), and for
+  text the category counts with rare categories pointed out ("212 categories, 190 appear
+  once").
+- **Similar values:** text values grouped by case, space and accent folding or by edit
+  distance; one spelling per group is chosen. The choices go to a **Mapping table**
+  (`from`, `to`) and the new column is a lookup into it. Values a mapping does not cover
+  are listed in the cleaned column's profile, with a button that adds them.
+- **Text tidy:** trim, case, spaces, accents, find and replace (regex), as a formula.
+- **Regroup:** rare categories (fewer than N rows, under p%, outside the top K) or chosen
+  ones get a shared name, such as "Other"; also as a formula, `LUMP([category], 10)`.
+- **Split and merge columns:** by a separator or pattern; joined with a separator.
+- **Near-duplicate rows:** duplicates on chosen columns after tidying.
+- **Validation check:** the rows that break a column's rules.
+- **Cleaned table:** a derived table that copies its source and applies a list of
+  Cleaning steps (a column added or replaced, rows removed). The inspector lists the
+  steps, which can be edited, reordered, switched off or deleted, each with how many
+  values or rows it changed. It recomputes when its source changes or is reloaded; a step
+  that no longer applies shows a warning.
+
+### 17.4 Exploration
+
+- **Drill-down:** a pivot or group-by cell, or a bar of a plot, opens the source rows
+  behind it as a filtered view of the source table.
+- **Bins** in group-by and pivot: numbers in ranges of a chosen width or count, dates by
+  month, quarter or year, without writing a formula column first.
+- **Linked filter:** selecting points or bars in a plot filters the views of its table and
+  of the tables derived from it (a view: nothing is exported).
+
+### 17.5 Presentation
+
+- **Number tile:** a calc value pinned to the board as a large number with its name.
+- **Text card:** formatted notes (Markdown) on the board.
+
+### 17.6 Distributions and Sample tables
+
+- **Draw functions**, only in Sample tables (ADR 0002): `NORMAL LOGNORMAL UNIFORM
+  TRIANGULAR PERT TRUNCNORMAL BETA GAMMA EXPONENTIAL WEIBULL STUDENT_T CHISQ POISSON
+  BINOMIAL NEGBINOMIAL GEOMETRIC BERNOULLI CHOICE RESAMPLE`.
+- **Distribution functions**, anywhere: density, cumulative probability and quantile for
+  the same families (`PDF_…`, `CDF_…`, `QUANTILE_…`), from `scipy.stats`.
+- **Sample table:** N rows; each column a draw formula; a seed and Redraw. Made from an
+  existing table it is a bootstrap resample: plain, stratified (`by=[group]`) or moving
+  blocks of length L. A rank correlation matrix between its columns (Iman–Conover) keeps
+  each column's own distribution.
+
+### 17.7 Simulation
+
+A Simulation card runs part of the board once per row of a Driver table (a Sample table, a
+grid of parameter values, or replicate numbers): it sets chosen inputs (parameter cells,
+or a table swapped for a resample of itself), recomputes only what lies between inputs
+and outputs, and records chosen calc values, one result row per run. Progress shows on
+the card; it can be stopped between runs and keeps the runs it finished, marked partial.
+The exported script wraps the steps between inputs and outputs into a function and loops
+over the Driver table (ADR 0003).
+
+### 17.8 Fitting distributions
+
+One dialog fits chosen number columns against chosen families by maximum likelihood
+(scipy), optionally `by=[group]`, giving a derived fit table: one row per column, family
+(and group), the parameters, log-likelihood, AIC, a goodness-of-fit test, and a **draw**
+column with the matching Sample-table formula; sorted by column and AIC with the best
+family marked. A companion plot draws the histogram with the best densities and a Q–Q
+plot. Fitted numbers are copied into Sample tables, not linked.
+
+### 17.9 Datasets for tests and sample boards
+
+Well-known open datasets (licences checked before adding): Palmer Penguins (profiles,
+missing values, validation), Titanic passengers (text cleaning, regrouping, bins),
+auto-mpg, already in `samples/` (regrouping manufacturers, drill-down), Old Faithful
+eruptions (fitting, bootstrap), the flotation board (bootstrapping a fitted model), and a
+messy copy of one of them made by a committed script (case and space variants, typos,
+numbers as text, duplicate rows) for Similar values and near-duplicates.
