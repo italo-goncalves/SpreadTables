@@ -15,12 +15,13 @@ import { tableFromIPC } from "apache-arrow";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { kernel } from "../kernel/client";
 import { gridMetrics, TABLE_FONT, usePrefs } from "../prefs";
-import { cmd, MenuItem, statsOn, useStore } from "../store";
+import { cmd, MenuItem, statsOn, trackBusy, useStore } from "../store";
 import type { ColumnMeta, TableMeta } from "../types";
 import { nextSort } from "../view";
 import { nearestLevel } from "../zoom";
 import { useViewportStore as useFlowStore } from "@xyflow/react";
 import { currentCell, matcher, openFind, useFind, useGoto } from "./FindBar";
+import { ChoiceEditor } from "./ChoiceEditor";
 import { columnMenu, rowMenu } from "./menus";
 
 const BLOCK = 200;
@@ -203,8 +204,7 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
         if (b * BLOCK >= meta.nview) break;
         if (c.blocks.has(b) || c.pending.has(b)) continue;
         c.pending.add(b);
-        kernel
-          .callRaw("fetch_viewport", { card: meta.id, r0: b * BLOCK, r1: (b + 1) * BLOCK, digits })
+        trackBusy([meta.id], kernel.callRaw("fetch_viewport", { card: meta.id, r0: b * BLOCK, r1: (b + 1) * BLOCK, digits }))
           .then(({ result, buffers }) => {
             const cur = caches.get(meta.id);
             if (!cur || cur !== c) return; // a newer version replaced this cache
@@ -304,8 +304,10 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
       const bg = row.bg?.[cm.id];
       const own = calcCells.get(`${row.label}|${cm.id}`);
       const err = own?.error ?? calcErrors.get(`${row.label}|${cm.id}`);
+      const allowed = canEdit && !own && cm.rule?.values ? cm.rule.values.map(String) : undefined;
       return {
         kind: GridCellKind.Text,
+        ...(allowed && { allowed }),
         data: own?.text ?? v ?? "",
         displayData: err ? "⚠ error" : v ?? "",
         allowOverlay: true,
@@ -453,6 +455,9 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
   );
 
   // ---- editing ----
+  // a column with allowed values edits through a list of them
+  const provideEditor = useCallback((cell: GridCell) => ((cell as { allowed?: string[] }).allowed ? { editor: ChoiceEditor, disablePadding: true } : undefined), []);
+
   const onCellEdited = useCallback(
     ([c, r]: Item, v: any) => {
       const row = rowAt(meta.id, r);
@@ -618,6 +623,7 @@ export function TableGrid({ meta }: { meta: TableMeta }) {
         onCellEdited={onCellEdited}
         onPaste={onPaste}
         onDelete={onDelete}
+        provideEditor={provideEditor}
         rangeSelect="rect"
         columnSelect="multi"
         rowSelect="multi"

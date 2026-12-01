@@ -83,6 +83,8 @@ class TableCard(Card):
         self.import_changes: list[str] = []
         # a calc table: {"rownames": col id, "cells": [{"row", "col", "ast", "text"} | {"row", "col", "value"}]}
         self.calc: dict | None = None
+        # validation rules of columns you type into: col id -> {"values", "min", "max", "required"}
+        self.rules: dict[str, dict] = {}
         self.cell_errors: dict[tuple, str] = {}
         self.calc_order: list[tuple] = []
         # caches
@@ -117,7 +119,7 @@ class TableCard(Card):
                   formulas=[{k: v for k, v in f.items() if k != "error"} for f in self.formulas],
                   view=copy.deepcopy(self.view), frozen=self.frozen, colids=dict(self.colids),
                   renames=dict(self.renames), import_changes=list(self.import_changes),
-                  calc=copy.deepcopy(self.calc))
+                  calc=copy.deepcopy(self.calc), rules=copy.deepcopy(self.rules))
         st["_base"] = self.base
         st["_edits"] = list(self.edits)   # keep in-memory "_prev" data for undo
         return st
@@ -136,6 +138,7 @@ class TableCard(Card):
         self.renames = dict(st.get("renames", {}))
         self.import_changes = list(st.get("import_changes", []))
         self.calc = copy.deepcopy(st.get("calc"))
+        self.rules = copy.deepcopy(st.get("rules") or {})
         if "_base" in st:
             self.base = st["_base"]
 
@@ -1118,6 +1121,7 @@ class Board:
         name = c.edited_cols.name(col)
         kind = E.kind_of(c.edited[name])
         value = E.parse_value(text, kind)
+        self._check_rule(c, col, value)
         prev = E.jsonable(c.edited.at[row, name])
         if value == prev:
             return {"changed": False}
@@ -1148,6 +1152,9 @@ class Board:
         names = [c.edited_cols.name(x) for x in cols]
         kinds = [E.kind_of(c.edited[n]) for n in names]
         parsed = [[E.parse_value(v, k) for v, k in zip(r, kinds)] for r in values]
+        for r in parsed:
+            for col, v in zip(cols, r):
+                self._check_rule(c, col, v)
         if len(rows) == 1 and len(cols) == 1:
             return self.cmd_edit_cell(card, rows[0], cols[0], values[0][0])
         prev = [[E.jsonable(c.edited.at[r, n]) for n in names] for r in rows]
@@ -1161,6 +1168,8 @@ class Board:
             raise CommandError("Select at least two rows to fill down.")
         self._check_rows(c, rows)
         first = [E.jsonable(c.edited.at[rows[0], c.edited_cols.name(x)]) for x in cols]
+        for col, v in zip(cols, first):
+            self._check_rule(c, col, v)
         vals = [list(first) for _ in rows[1:]]
         return self._raw_block(c, rows[1:], cols, vals)
 
@@ -1239,6 +1248,8 @@ class Board:
         if plain and c.derived:
             raise CommandError("Columns of a derived table come from its recipe; detach it to delete them.")
         self.touch(c.id)
+        for x in cols:
+            c.rules.pop(x, None)
         if c.calc:
             if c.calc["rownames"] in cols:
                 raise CommandError("This column holds the row names of the calc table; it cannot be deleted.")
@@ -1309,6 +1320,96 @@ class Board:
             raise CommandError("Only tables can be sorted or filtered.")
         self.touch(card)
         return c
+
+    def cmd_set_number_format(self, card: str, cols: list[str], fmt: dict | None) -> dict:
+        """Set how numbers of these columns are shown (a view setting; None: back to default).
+        fmt: {"decimals": 0-12 | None, "percent", "thousands", "sci": bool, "unit": text}."""
+        c = self._view_change(card)
+        clean = None
+        if fmt:
+            clean = {}
+            dec = fmt.get("decimals")
+            if dec is not None:
+                if not isinstance(dec, (int, float)) or not 0 <= int(dec) <= 12:
+                    raise CommandError("Decimals go from 0 to 12.")
+                clean["decimals"] = int(dec)
+            for k in ("percent", "thousands", "sci"):
+                if fmt.get(k):
+                    clean[k] = True
+            unit = str(fmt.get("unit") or "").strip()
+            if unit:
+                clean["unit"] = unit[:20]
+        nf = c.view.setdefault("numfmt", {})
+        for col in cols:
+            if col not in c.cols.ids():
+                raise CommandError("That column no longer exists.")
+            if clean:
+                nf[col] = dict(clean)
+            else:
+                nf.pop(col, None)
+        return {}
+
+    def _check_rule(self, c: TableCard, col: str, value: Any) -> None:
+        rule = c.rules.get(col)
+        if not rule:
+            return
+        name = N.quote_column(c.edited_cols.name(col)) if col in c.edited_cols.ids() else col
+        empty = value is None or (isinstance(value, str) and not value.strip())
+        if empty:
+            if rule.get("required"):
+                raise CommandError(f"{name} is required: its cells cannot be empty.")
+            return
+        allowed = rule.get("values")
+        if allowed is not None:
+            ok = any(v == value or (isinstance(v, str) and isinstance(value, str) and v.strip().lower() == value.strip().lower())
+                     for v in allowed)
+            if not ok:
+                shown = ", ".join(str(v) for v in allowed[:12]) + (", …" if len(allowed) > 12 else "")
+                raise CommandError(f"“{value}” is not an allowed value of {name}: {shown}.")
+        lo, hi = rule.get("min"), rule.get("max")
+        if lo is not None or hi is not None:
+            try:
+                bad = (lo is not None and value < lo) or (hi is not None and value > hi)
+            except TypeError:
+                bad = True
+            if bad:
+                rng = f"from {lo} to {hi}" if lo is not None and hi is not None else \
+                    (f"at least {lo}" if lo is not None else f"at most {hi}")
+                raise CommandError(f"{value} is outside the allowed range of {name} ({rng}).")
+
+    def cmd_set_validation(self, card: str, cols: list[str], rule: dict | None) -> dict:
+        """Set what these columns may hold (None: no rule). rule: {"values": [...], "min", "max",
+        "required"}; values are read like typed text, in each column's type."""
+        c = self._source(card)
+        self.touch(card)
+        for col in cols:
+            if col not in c.edited_cols.ids():
+                raise CommandError("Only columns typed in can have a validation rule, not formula columns.")
+            if not rule:
+                c.rules.pop(col, None)
+                continue
+            kind = E.kind_of(c.edited[c.edited_cols.name(col)])
+            out: dict = {}
+            if rule.get("values") is not None:
+                vals = [E.parse_value(v, kind) for v in rule["values"]]
+                vals = [v for v in vals if v is not None]
+                if not vals:
+                    raise CommandError("List at least one allowed value.")
+                out["values"] = list(dict.fromkeys(vals))
+            for k in ("min", "max"):
+                if rule.get(k) not in (None, ""):
+                    if kind not in ("int", "float", "date"):
+                        raise CommandError("Only number and date columns can have a range.")
+                    out[k] = E.parse_value(rule[k], kind)
+            if out.get("min") is not None and out.get("max") is not None and out["min"] > out["max"]:
+                raise CommandError("The range is reversed: the minimum is above the maximum.")
+            if rule.get("required"):
+                out["required"] = True
+            if not out:
+                c.rules.pop(col, None)
+            else:
+                c.rules[col] = out
+        return {}
 
     def cmd_sort(self, card: str, keys: list) -> dict:
         c = self._view_change(card)
@@ -1730,12 +1831,14 @@ class Board:
             self.mark_dirty(c.id)
             name = c.edited_cols.name(col)
             value = E.parse_value(text, E.kind_of(c.edited[name]))
+            self._check_rule(c, col, value)
             prev = E.jsonable(c.edited.at[row, name])
             if value != prev:
                 self._add_edit(c, {"op": "at", "row": row, "col": col, "value": value, "prev": prev})
             return {"changed": True}
         name = c.edited_cols.name(col)
         value = E.parse_value(text, E.kind_of(c.edited[name]))
+        self._check_rule(c, col, value)
         prev = E.jsonable(c.edited.at[row, name])
         if value == prev:
             return {"changed": False}
@@ -2171,7 +2274,7 @@ class Board:
                 if c.df is not None:
                     for i, n in c.cols.pairs:
                         f = formulas.get(i)
-                        cols.append({"id": i, "name": n, "kind": E.kind_of(c.df[n]),
+                        cols.append({"id": i, "name": n, "kind": E.kind_of(c.df[n]), "rule": c.rules.get(i),
                                      "formula": f.get("text") if f else None,
                                      "formula_error": f.get("error") if f else None,
                                      "width": c.view.get("widths", {}).get(i)})

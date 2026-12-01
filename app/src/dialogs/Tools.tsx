@@ -733,3 +733,70 @@ export function SolverDialog({ objective, solver }: { objective?: { card: string
     </Dialog>
   );
 }
+
+// ---- validation rule ---------------------------------------------------------------------------
+
+export function ValidationDialog({ card, cols }: { card: string; cols: string[] }) {
+  const t = useStore((s) => s.board.cards.find((c) => c.id === card)) as TableMeta | undefined;
+  const picked = t?.columns.filter((c) => cols.includes(c.id)) ?? [];
+  const rule = picked[0]?.rule ?? {};
+  const [values, setValues] = useState((rule.values ?? []).map(String).join("\n"));
+  const [min, setMin] = useState(rule.min != null ? String(rule.min) : "");
+  const [max, setMax] = useState(rule.max != null ? String(rule.max) : "");
+  const [required, setRequired] = useState(!!rule.required);
+  const [busy, setBusy] = useState(false);
+  if (!t || !picked.length) return null;
+  const ranged = picked.every((c) => c.kind === "int" || c.kind === "float" || c.kind === "date");
+  const list = values
+    .split(/\n|,/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+  const save = async (clear = false) => {
+    setBusy(true);
+    const r = await cmd("set_validation", {
+      card,
+      cols,
+      rule: clear ? null : { values: list.length ? list : null, min: ranged ? min : null, max: ranged ? max : null, required },
+    });
+    setBusy(false);
+    if (r) close();
+  };
+  return (
+    <Dialog
+      title={`Validation · ${picked.length === 1 ? picked[0].name : `${picked.length} columns`}`}
+      foot={
+        <>
+          <span className="muted small" style={{ marginRight: "auto" }}>
+            Typing and pasting are checked; a value that breaks the rule is refused.
+          </span>
+          <button className="btn" disabled={busy} onClick={() => save(true)}>
+            No rule
+          </button>
+          <button className="btn primary" disabled={busy} onClick={() => save()}>
+            Apply
+          </button>
+        </>
+      }
+    >
+      <div className="field">
+        <label>Allowed values (one per line or separated by commas; empty: any)</label>
+        <textarea className="input" rows={4} value={values} onChange={(e) => setValues(e.target.value)} />
+      </div>
+      {ranged && (
+        <div className="grid2">
+          <div className="field">
+            <label>Minimum</label>
+            <input className="input" value={min} onChange={(e) => setMin(e.target.value)} />
+          </div>
+          <div className="field">
+            <label>Maximum</label>
+            <input className="input" value={max} onChange={(e) => setMax(e.target.value)} />
+          </div>
+        </div>
+      )}
+      <label className="small" style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 6 }}>
+        <input type="checkbox" checked={required} onChange={(e) => setRequired(e.target.checked)} /> Required (cells cannot be left empty)
+      </label>
+    </Dialog>
+  );
+}

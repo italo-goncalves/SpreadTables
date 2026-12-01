@@ -357,6 +357,24 @@ terms in `GLOSSARY.md`.
   reply. Opening the help page from a dialog (the formula column dialog) returns to that
   dialog when the page closes.
 
+## Phase 1: busy spinner, format bar, number formats, validation (2026-12-01)
+
+- **Busy spinner:** the store counts work in flight per card (`busy`, `trackBusy`). A
+  command marks the cards it names and everything downstream of them on the board's edges
+  (undo, redo and commands naming no card mark every card); grid row fetches and plot data
+  mark their own card. `useBusy` turns on only after 150 ms. Moving and resizing cards
+  never spin.
+- **Number formats** are view state (`view.numfmt`), applied where cells are turned into
+  text in the kernel, so Find matches what is shown. Halves round away from zero
+  (0.125 → 0.13), as in spreadsheets, unlike Python's own formatting.
+- **Validation rules** live on the table (`rules`, saved with it), checked by typing,
+  pasting, fill down and calc-table edits before anything is written; a pasted block with
+  one bad value writes nothing. Text values match ignoring case. Columns with allowed
+  values edit through a short list (`ChoiceEditor`, Glide's `provideEditor`).
+- **Datasets:** Palmer Penguins, Titanic and Old Faithful added to `samples/` (sources and
+  licences in `samples/README.md`); `samples/penguins.stb` shows formats and rules and is
+  built by `kernel/scripts/make_samples.py`.
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.
