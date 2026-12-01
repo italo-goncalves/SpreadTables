@@ -9,6 +9,7 @@ import { Dialogs } from "./dialogs/Dialogs";
 import { isTauri } from "./kernel/client";
 import { card, redo, undo, useStore } from "./store";
 import { openFind } from "./components/FindBar";
+import { applyUiScale, usePrefs } from "./prefs";
 
 function isTyping(e: KeyboardEvent) {
   const t = e.target as HTMLElement | null;
@@ -33,6 +34,9 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
+
+  const uiScale = usePrefs((p) => p.uiScale);
+  useEffect(() => applyUiScale(uiScale), [uiScale]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

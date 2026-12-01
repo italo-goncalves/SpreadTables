@@ -2,7 +2,6 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { reshape } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
-import { usePrefs } from "../prefs";
 import { card as getCard, cmd, useStore } from "../store";
 import type { CalcMeta, PlotMeta, TableMeta } from "../types";
 import { I } from "./icons";
@@ -461,17 +460,14 @@ function CalcInspector({ c }: { c: CalcMeta }) {
   );
 }
 
-const panelZoom = () => usePrefs.getState().panelFont / 13;
-
 export function Inspector() {
-  usePrefs((p) => p.panelFont);
   const selected = useStore((s) => s.selected);
   const c = useStore((s) => s.board.cards.find((x) => x.id === s.selected));
   const board = useStore((s) => s.board);
   if (!selected || !c) {
     const nt = board.cards.filter((x) => x.kind === "table").length;
     return (
-      <aside className="inspector" style={{ zoom: panelZoom() }}>
+      <aside className="inspector">
         <div className="insp-head">
           <h3>Board</h3>
           <div className="sub">
@@ -504,7 +500,7 @@ export function Inspector() {
     );
   }
   return (
-    <aside className="inspector" style={{ zoom: panelZoom() }} onKeyDown={(e) => e.stopPropagation()}>
+    <aside className="inspector" onKeyDown={(e) => e.stopPropagation()}>
       {c.kind === "table" && <TableInspector t={c} />}
       {c.kind === "plot" && <PlotInspector p={c} />}
       {c.kind === "calc" && <CalcInspector c={c} />}
