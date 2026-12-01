@@ -292,6 +292,14 @@ browser blocks clipboard writes); copy and paste use Glide's own handlers.
   (`_resetRenderer`, a private method, because Vega resizes its canvas only when the
   plot's size changes). The grid rounds the ratio up, so on a 1× screen every level above
   100% draws at 2×.
+- **Card titles and icons** were still soft when zoomed in on the desktop app: WebKitGTK
+  puts the board in a GPU layer (it contains canvases) and draws that layer at 100%, so
+  React Flow's `scale()` transform stretched every card's DOM text and icons. The board now
+  draws its zoom with CSS `zoom` on the viewport (`ViewportZoom` in `Board.tsx` sets CSS
+  variables, `styles.css` replaces the transform), which lays the cards out again at the
+  zoomed size. React Flow's own transform, used for pointer and drag maths, is unchanged;
+  WebKitGTK 2.52 and Chromium report the same element geometry under `zoom` as under
+  `scale()`. Checked by snapshotting the app in a WebKitGTK view at 50, 125 and 200%.
 - **Interface size** (Preferences; palette: Larger / Smaller interface, Interface size
   100%): 80–150%, for text and layout of the whole app, tables included. The desktop app
   zooms its web view (`Webview.setZoom`, permission `core:webview:allow-set-webview-zoom`),

@@ -11,9 +11,10 @@ import {
   ReactFlow,
   useNodesState,
   useReactFlow,
+  useViewportStore,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { isTauri } from "../kernel/client";
 import { layoutBoard } from "../layout";
 import { usePrefs } from "../prefs";
@@ -52,6 +53,24 @@ function LineageEdge(p: EdgeProps) {
 }
 
 const edgeTypes = { lineage: LineageEdge };
+
+/** Draw the board's zoom with CSS `zoom` instead of React Flow's `scale()` transform.
+ *  WebKitGTK puts the board in a GPU layer (it holds canvases) and draws that layer at
+ *  100%, so under `scale()` every card title, icon and label was a stretched bitmap;
+ *  `zoom` lays the cards out again at the zoomed size, so text stays sharp. The flow's own
+ *  transform (pointer and drag maths) is unchanged; styles.css applies these variables. */
+function ViewportZoom({ wrap }: { wrap: React.RefObject<HTMLDivElement | null> }) {
+  const [x, y, z] = useViewportStore((s) => s.transform);
+  useLayoutEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    el.style.setProperty("--vp-zoom", String(z));
+    // lengths on a zoomed element are zoomed too, so the offset is given in its own units
+    el.style.setProperty("--vp-x", `${x / z}px`);
+    el.style.setProperty("--vp-y", `${y / z}px`);
+  }, [x, y, z]);
+  return null;
+}
 
 /** Fit every card, using the positions and sizes the kernel knows (cards off screen are not
  *  measured), at the largest zoom level that shows them all. */
@@ -273,6 +292,7 @@ export function Board() {
         forceColorMode={theme}
         onlyRenderVisibleElements
       >
+        <ViewportZoom wrap={wrap} />
         <Background gap={24} size={1.4} />
         <Controls showInteractive={false} showZoom={false} showFitView={false} position="bottom-left">
           <ControlButton title="Zoom in (Ctrl +)" aria-label="Zoom in" onClick={() => window.dispatchEvent(new CustomEvent("st-zoom", { detail: "in" }))}>
