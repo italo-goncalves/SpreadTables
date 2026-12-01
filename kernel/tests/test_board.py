@@ -438,3 +438,19 @@ def test_bool_conversion_and_friendly_errors(board, mpg, tmp_path):
     script.export(board, path)
     ns = runpy.run_path(path)
     assert ns["mpg"]["cylinders"].all()
+
+
+def test_formula_format_survives_meta(board, iris):
+    # meta() strips the parsed formula from what it sends; the card must keep it
+    board.command("add_conditional_format", {"card": iris, "rule": {"kind": "formula", "text": '=[species] = "virginica"', "color": "#ff0000"}})
+
+    def highlighted():
+        board.cards[iris].fmt_cache = {}
+        _, buf = analysis.viewport(board, iris, 100, 150)
+        t = pa.ipc.open_stream(io.BytesIO(buf)).read_all()
+        return [n for n in t.column_names if n.startswith("__bg_")]
+
+    assert highlighted()
+    m = next(c for c in board.meta()["cards"] if c["id"] == iris)
+    assert "ast" not in m["view"]["formats"][0]
+    assert highlighted()

@@ -1770,7 +1770,7 @@ class Board:
                          derived=c.derived, frozen=c.frozen,
                          nrows=0 if c.df is None else len(c.df),
                          nview=0 if c.df is None else self.view_count(c),
-                         columns=cols, view={k: v for k, v in c.view.items()},
+                         columns=cols, view=copy.deepcopy(c.view),   # copied: the ASTs are stripped below
                          edits=len(c.edits), import_changes=c.import_changes,
                          uses=({k: sorted(v) for k, v in R.input_columns_used(c.origin["recipe"]).items()}
                                if c.derived else {}))
