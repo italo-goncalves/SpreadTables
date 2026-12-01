@@ -43,7 +43,7 @@ link drawn on the board. Derived cards recompute when their sources change.
 | Board | Infinite canvas with lineage links between cards |
 | Derivation | Live recompute through a dependency graph |
 | Plots | Vega-Lite, drawn in the UI |
-| Formulas | Both column formulas and a calc card of named values, in SpreadTables' own syntax, translated to pandas; lowercase keywords; colour-coded |
+| Formulas | Both column formulas and a calc card of named values, in SpreadTables' own syntax, translated to pandas; lowercase keywords; colour-coded; cell formulas only in calc tables (section 8.3) |
 | Front end | React |
 | Edits | Stored one by one as pandas indexer operations (`at`, `loc`, …), never folded into the data |
 | Names | Calc values are addressed by name only; strict rules for spaces and special characters (section 7.2) |
@@ -360,7 +360,7 @@ names that differ only by case, and names that are 255 characters long.
 - **Dates:** `DATE YEAR MONTH DAY WEEKDAY TODAY DATEDIFF EOMONTH`
 - **Aggregates:** `SUM MEAN MEDIAN MIN MAX COUNT COUNTA COUNTUNIQUE STD VAR QUANTILE`,
   plus `SUMIF`/`COUNTIF`/`MEANIF` of the form `SUMIF([sales], [region] = "N")`
-- **Window:** `RANK CUMSUM LAG LEAD ROWNUM` with an optional `by=[group]` argument
+- **Window:** `RANK CUMSUM LAG LEAD ROWNUM PREV` with an optional `by=[group]` argument
 - **Lookup:** `LOOKUP`
 - **Position:** `FIRST LAST` (added with the solver work)
 
@@ -403,6 +403,24 @@ small blank table of parameters is therefore usable directly: `=[x] * params[k]`
 A formula that is only such a column (`=params[k]`) is also a single value, in a calc
 card too. When the table has more rows the formula reports it when it runs, suggesting
 an aggregate such as `FIRST` or `SUM`. (Earlier, any such use was refused.)
+
+### 7.8 Recurrences: PREV
+
+A formula column cannot otherwise refer to itself: `=LAG([x]) * r` inside `[x]` is a loop.
+`PREV([x], start, by=[group])`, written inside the formula column `[x]`, is the value of
+`[x]` in the row before; the first row (of each group, with `by=`) gets `start`:
+
+```
+[balance] =PREV([balance], 0) + [in] - [out]
+[level]   =MAX(PREV([level], [capacity]) - [draw], 0)
+```
+
+- `PREV` may only name the column it is written in; `LAG` covers other columns.
+- It follows the table's stored row order, never a view's **Sort** (views do not change data).
+- pandas has no general recurrence (`cumsum`, `cumprod`, `ewm` and `scipy.signal.lfilter`
+  cover special cases only), so it runs as a Python loop over the rows, about 0.5 to 2 s
+  per million rows. The exported script calls the same short helper (`scan`, a plain
+  `for` loop), copied into the script.
 
 ## 8. Table card features (first slice)
 
@@ -460,6 +478,47 @@ a target for one calc value (the objective).
 - **Result:** the best values are written as one ordinary cell edit per table, so the
   change log shows them and Undo restores the old values. Setups can be saved with the
   board, with the last result.
+- **Calc tables:** cells of a calc table (section 8.3) that hold a plain value, not a
+  formula, can be variables too, so one calc table can hold the parameters of several
+  models.
+
+### 8.3 Calc tables
+
+Some models need a different formula in each row: an income statement, a mass balance by
+stream. Ordinary tables keep one rule per column (rows reached through columns, never by
+address); where column formulas with joins and concat do the job, they are preferred. For
+the rest there is a separate kind of card, the **calc table** (decision in
+`docs/adr/0001-cell-formulas-only-in-calc-tables.md`).
+
+- **Row names:** a key column of unique row names, text or numbers (`Revenue`, `2025`).
+- **Cell references:** `[amount]@Revenue`, `[amount]@{Gross margin}`, `[amount]@2025`,
+  and from other cards `pnl[amount]@Revenue`. `@(expression)` finds a row by value, so
+  `[balance]@([year] - 1) ?? 0` is last year's balance. Positions are never addresses
+  (`ROWNUM()` still gives a row's position as a value).
+- **Missing rows:** a literal name with no row is an error at the formula, like a type
+  error; `@(expression)` that finds no row gives `na`.
+- **Formulas:** a column may have a formula for every row, and any cell may **override**
+  it with its own value or formula. When several cells of a column follow the same
+  pattern, the interface offers to turn them into the column's formula.
+- **Types and size:** each column keeps one type; a cell formula of another type is an
+  error at its span. A calc table holds at most about 10,000 cells.
+- **Renames and deletes:** renaming a row rewrites the formulas that name it; deleting a
+  row that a formula names is refused, naming the formula (as for cards).
+- **Creating:** *New calc table* starts blank; *Copy as calc table* copies any table's
+  values once (no link), using the first column, or one chosen, as row names, which must
+  be unique.
+- **Downstream:** other cards see an ordinary table, so sort, filter, pivot, group by,
+  joins and plots work unchanged. A calc table's rows are set by the user, never by an
+  upstream recipe, though its cells may refer to any card.
+- **Export:** the column formulas are vectorised as usual; each override is one
+  `df.loc[df["item"] == "Revenue", "amount"] = …` line, in dependency order. When cells
+  depend on each other across columns in a circle (an opening balance from last year's
+  closing balance), every formula cell gets its own line, in the order the board
+  computed them.
+- **Interface:** typing `=…` into a cell gives it a formula; a value typed into a formula
+  column's cell overrides the formula (orange corner), a cell formula has a green corner,
+  and Delete removes either. The inspector edits the selected cell's formula, lists every
+  cell formula with its error, and offers the column-formula suggestion.
 
 ## 9. Plot cards
 
@@ -636,5 +695,11 @@ Settled on 2026-11-22:
 
 6. **Icon:** the DAG-of-tables design in section 10.2.
 7. **Wordmark:** "Spread" in orange, "Tables" in green.
+
+Settled on 2026-12-01:
+
+8. **Cell formulas:** only in calc tables (section 8.3), with cells reached by row name
+   and column, never by position; ordinary tables keep one rule per column.
+9. **Recurrences:** `PREV` inside a formula column (section 7.8), not cell formulas.
 
 No decisions are open.
