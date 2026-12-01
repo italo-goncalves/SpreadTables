@@ -16,6 +16,7 @@ import {
   switchTab,
   openSolver,
   reshape,
+  reloadTable,
   restartKernel,
   saveBoard,
   saveScript,
@@ -323,6 +324,7 @@ function paletteItems(): PaletteItem[] {
     const t = sel as TableMeta;
     const g = t.name;
     items.unshift(
+      ...(t.origin.file && !t.derived ? [{ group: g, label: "Reload from file", run: () => reloadTable(t.id) }] : []),
       { group: g, label: "Pivot…", run: () => reshape("pivot", t.id) },
       { group: g, label: "Melt to long form…", run: () => reshape("melt", t.id) },
       { group: g, label: "Group by…", run: () => reshape("group_by", t.id) },

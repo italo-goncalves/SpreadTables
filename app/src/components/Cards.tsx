@@ -1,7 +1,7 @@
 import { Handle, NodeResizer, Position, useViewportStore as useFlowStore } from "@xyflow/react";
 import { memo, ReactNode, useEffect, useRef, useState } from "react";
 import embed, { Result } from "vega-embed";
-import { deleteCard, exportTables, newPlot, openSolver, reshape, summaryStats } from "../actions";
+import { deleteCard, exportTables, newPlot, openSolver, reloadTable, reshape, summaryStats } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { usePrefs } from "../prefs";
@@ -144,6 +144,7 @@ export function tableMenu(c: TableMeta): MenuItem[] {
           { label: "Edit recipe…", onClick: () => reshape(String(c.origin.recipe?.op), c.origin.recipe!.inputs[0], c.id) },
         ] as MenuItem[])
       : ([{ label: "Add rows", onClick: () => cmd("insert_rows", { card: c.id, count: 1 }) }] as MenuItem[])),
+    ...(c.origin.file && !c.derived ? ([{ label: "Reload from file", onClick: () => reloadTable(c.id) }] as MenuItem[]) : []),
     ...(c.calc ? [] : ([{ label: "Copy as calc table…", onClick: () => useStore.setState({ dialog: { kind: "copycalc", card: c.id } }) }] as MenuItem[])),
     { label: "Duplicate", onClick: () => cmd("duplicate_card", { card: c.id }) },
     { label: "Export…", onClick: () => exportTables([c.id]) },

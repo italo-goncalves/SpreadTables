@@ -224,3 +224,17 @@ export async function countDuplicates(cardId: string, cols?: string[]) {
 export async function restartKernel() {
   await kernel.restart();
 }
+
+/** Read a source table's file again; edits that no longer fit are listed in the message. */
+export async function reloadTable(id: string) {
+  const t = useStore.getState().board.cards.find((c) => c.id === id);
+  const r = await cmd<{ rows: number; kept: number; dropped: string[] }>("reload", { card: id });
+  if (!r || !t) return;
+  if (r.dropped.length)
+    toast(
+      "info",
+      `Reloaded ${t.name}: ${r.rows.toLocaleString()} rows. ${r.dropped.length} edit${r.dropped.length > 1 ? "s" : ""} no longer fit and ${r.dropped.length > 1 ? "were" : "was"} left out.`,
+      r.dropped.join("\n"),
+    );
+  else toast("ok", `Reloaded ${t.name}: ${r.rows.toLocaleString()} rows${r.kept ? `, ${r.kept} edit${r.kept > 1 ? "s" : ""} kept` : ""}.`);
+}

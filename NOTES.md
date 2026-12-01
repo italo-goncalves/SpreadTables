@@ -375,6 +375,19 @@ terms in `GLOSSARY.md`.
   licences in `samples/README.md`); `samples/penguins.stb` shows formats and rules and is
   built by `kernel/scripts/make_samples.py`.
 
+## Phase 2: Reload (2026-12-01)
+
+- **Reload** (card menu, inspector, palette) is an undoable command that reads the file
+  again with the stored import options; a bare file name is looked for next to the board
+  file, as in the sample boards.
+- **Rows keep their labels by position**; rows beyond the old length get unused labels, so
+  they never collide with rows inserted by hand. Columns keep their ids by name, so
+  formulas, formats and rules survive.
+- **A cell edit is replayed only where the cell still holds the value it had before the
+  edit** (its recorded `prev`); otherwise, and for any edit that fails, it is left out and
+  listed in the message. This catches a file whose rows moved, though not a file whose
+  rows moved and kept the same values in the edited cells.
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.

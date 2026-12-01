@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import { reshape } from "../actions";
+import { reloadTable, reshape } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { card as getCard, cmd, useStore } from "../store";
@@ -305,7 +305,12 @@ function TableInspector({ t }: { t: TableMeta }) {
               {t.frozen && " · frozen"}
             </>
           ) : t.origin.file ? (
-            <span title={t.origin.file}>source · {basename(t.origin.file)}</span>
+            <>
+              <span title={t.origin.file}>source · {basename(t.origin.file)}</span>{" "}
+              <button className="link-btn" title="Read the file again; edits that still fit are kept" onClick={() => reloadTable(t.id)}>
+                Reload
+              </button>
+            </>
           ) : (
             "source table"
           )}

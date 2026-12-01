@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import time
 import uuid
@@ -1049,6 +1050,76 @@ class Board:
             c.view.setdefault("widths", {})[col] = int(width)
             self.modified = True
         return {}
+
+    def source_path(self, c: TableCard) -> str | None:
+        """The file a source table was imported from; a bare name is next to the board file."""
+        f = c.origin.get("file")
+        if not f or c.derived:
+            return None
+        f = os.path.expanduser(f)
+        if not os.path.isabs(f) and self.path:
+            f = os.path.join(os.path.dirname(os.path.abspath(self.path)), f)
+        return f
+
+    def cmd_reload(self, card: str) -> dict:
+        """Read a source table's file again with the same import options. Edits are replayed
+        where they still fit: a cell edit only where the cell still holds the value it had
+        before the edit. The others are dropped and listed."""
+        from . import fileio
+        c = self.table(card)
+        path = self.source_path(c)
+        if path is None:
+            raise CommandError(f"“{c.name}” was not imported from a file.")
+        if not os.path.exists(path):
+            raise CommandError(f"The file {path} is no longer there.")
+        df, changes, code = fileio.read(path, c.origin.get("options") or {})
+        self.touch(card)
+        old_n = len(c.base) if c.base is not None else 0
+        # rows keep their labels by position; rows beyond the old length get unused labels,
+        # so they never collide with rows inserted by hand
+        extra = max(0, len(df) - old_n)
+        labels = list(range(min(len(df), old_n))) + list(range(c.next_row, c.next_row + extra))
+        df = df.copy()
+        df.index = pd.Index(labels, name=E.ROW)
+        c.next_row += extra
+        by_name = {n: i for i, n in c.base_cols.pairs}
+        pairs = [(by_name.get(n) or c.new_col_id(), n) for n in df.columns]
+        c.base, c.base_cols = df, Columns(pairs)
+        cur, cols = df.copy(deep=False), Columns(pairs)
+        kept: list[dict] = []
+        dropped: list[str] = []
+        for e in c.edits:
+            e = {k: v for k, v in e.items() if not k.startswith("_")}
+            try:
+                desc = E.describe(e, cols)
+            except Exception:  # noqa: BLE001
+                desc = e["op"].replace("_", " ")
+            try:
+                if e["op"] == "at" and "prev" in e:
+                    here = E.jsonable(cur.at[e["row"], cols.name(e["col"])])
+                    if here != e["prev"]:
+                        raise E.EditError("the cell no longer holds the value it had")
+                if e["op"] == "loc" and "prev" in e:
+                    names = [cols.name(x) for x in e["cols"]]
+                    sub = cur.loc[E._rows(e), names]
+                    here = [[E.jsonable(v) for v in r] for r in sub.itertuples(index=False)]
+                    if here != e["prev"]:
+                        raise E.EditError("the cells no longer hold the values they had")
+                trial = cols.copy()
+                cur = E.apply(cur, trial, e)
+                cols.pairs = trial.pairs
+                kept.append(e)
+            except Exception:  # noqa: BLE001 - any edit that no longer applies is listed
+                dropped.append(desc)
+        c.edits = kept
+        c.edited, c.edited_log = None, []
+        c.import_changes = list(changes)
+        c.origin["read_code"] = code if not c.origin.get("read_code") or os.path.isabs(c.origin["file"]) \
+            else c.origin["read_code"]
+        c.origin["reloaded"] = time.strftime("%Y-%m-%d %H:%M")
+        self.mark_dirty(card)
+        self.recompute(only_upto=card)
+        return {"rows": len(df), "kept": len(kept), "dropped": dropped}
 
     def cmd_detach(self, card: str) -> dict:
         c = self.table(card)
