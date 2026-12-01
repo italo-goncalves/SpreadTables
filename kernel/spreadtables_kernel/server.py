@@ -271,9 +271,15 @@ class Kernel:
         try:
             ast = formula.parse(text, self.board.custom_specs())
             c = self.board.table(card) if card else None
-            scope = self.board.scope(c, upto_col=col) if c else self.board.scope(None)
+            own = None
+            if c is not None:
+                own = (c.cols.name(col), col) if col in c.cols.ids() else (name or "", "__new__")
+            scope = self.board.scope(c, upto_col=col, own=own) if c else self.board.scope(None)
             ast = formula.resolve(ast, scope)
-            code, kind = formula.compile_(ast, self.board.namer(c), has_table=c is not None)
+            try:
+                code, kind = formula.compile_(ast, self.board.namer(c), has_table=c is not None)
+            except (KeyError, ValueError):   # PREV of a column not added yet
+                code, kind = "", "s"
             out.update(ok=True, code=code, kind=kind, canonical=formula.render(ast, self.board.namer(c)))
         except FormulaError as e:
             out.update(ok=False, error=e.to_json())

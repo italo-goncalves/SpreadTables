@@ -14,6 +14,7 @@ export const I = {
   save: P("M5 3h11l3 3v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z|M7 3v5h8V3|M7 21v-7h10v7"),
   import: P("M12 3v12|m7 10 5 5 5-5|M4 19h16"),
   export: P("M12 15V3|m7 8 5-5 5 5|M4 19h16"),
+  calctable: P("M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z|M3 9h18|M9 9v12|M13 13.5h5|M13 17h5"),
   table: P("M4 5h16v14H4z|M4 10h16|M10 10v9"),
   plus: P("M12 5v14|M5 12h14"),
   calc: P("M6 3h12v18H6z|M9 7h6|M9 12h.01|M12 12h.01|M15 12h.01|M9 16h.01|M12 16h.01|M15 16h.01"),

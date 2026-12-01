@@ -12,6 +12,7 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
+from . import calctable as CT
 from . import edits as E
 from . import formula as F
 from . import names as N
@@ -80,6 +81,10 @@ class TableCard(Card):
         self.colids: dict[str, str] = {}             # derived: output name -> id
         self.renames: dict[str, str] = {}            # derived: col id -> new name
         self.import_changes: list[str] = []
+        # a calc table: {"rownames": col id, "cells": [{"row", "col", "ast", "text"} | {"row", "col", "value"}]}
+        self.calc: dict | None = None
+        self.cell_errors: dict[tuple, str] = {}
+        self.calc_order: list[tuple] = []
         # caches
         self.edited: pd.DataFrame | None = None       # base + edits (source) / recipe result (derived)
         self.edited_cols: Columns = Columns([])
@@ -111,7 +116,8 @@ class TableCard(Card):
                   next_edit=self.next_edit,
                   formulas=[{k: v for k, v in f.items() if k != "error"} for f in self.formulas],
                   view=copy.deepcopy(self.view), frozen=self.frozen, colids=dict(self.colids),
-                  renames=dict(self.renames), import_changes=list(self.import_changes))
+                  renames=dict(self.renames), import_changes=list(self.import_changes),
+                  calc=copy.deepcopy(self.calc))
         st["_base"] = self.base
         st["_edits"] = list(self.edits)   # keep in-memory "_prev" data for undo
         return st
@@ -129,6 +135,7 @@ class TableCard(Card):
         self.colids = dict(st["colids"])
         self.renames = dict(st.get("renames", {}))
         self.import_changes = list(st.get("import_changes", []))
+        self.calc = copy.deepcopy(st.get("calc"))
         if "_base" in st:
             self.base = st["_base"]
 
@@ -142,8 +149,17 @@ class TableCard(Card):
                 d |= F.references(r["ast"])[1]
         if self.derived and self.origin["recipe"].get("rows", {}).get("ast"):
             d |= F.references(self.origin["recipe"]["rows"]["ast"])[1]
+        for ov in self.overrides():
+            if ov.get("ast"):
+                d |= F.references(ov["ast"])[1]
         d.discard(self.id)
         return d
+
+    def overrides(self) -> list[dict]:
+        return self.calc["cells"] if self.calc else []
+
+    def override(self, row: int, col: str) -> dict | None:
+        return next((o for o in self.overrides() if o["row"] == row and o["col"] == col), None)
 
     def kind_of(self, cid: str) -> str:
         return E.kind_of(self.df[self.cols.name(cid)])
@@ -336,20 +352,50 @@ class Board:
             pyvalue=lambda cid, vid: pyn.get((cid, vid), vid),
             func=lambda fid: self.functions[fid]["name"] if fid in self.functions else "MISSING",
             fdef=lambda fid: self.functions.get(fid),
-            coltype=coltype)
+            coltype=coltype, rowname=self._row_name, rowcol=self._rowcol_name)
 
-    def scope(self, card: TableCard | None, upto_col: str | None = None) -> F.Scope:
+    def scope(self, card: TableCard | None, upto_col: str | None = None,
+              own: tuple[str, str] | None = None) -> F.Scope:
+        """`upto_col`: a formula column sees the columns before it (in a calc table, every
+        column: cells are checked for loops one by one). `own`: (name, id) of the formula's
+        own column, which PREV may name."""
         if card is None:
             cols = None
         else:
             cols = {}
             for i, n in card.cols.pairs:
-                if i == upto_col:
+                if i == upto_col and not card.calc:
                     break
                 cols[n] = i
-            if upto_col is None:
-                cols = {n: i for i, n in card.cols.pairs}
-        return F.Scope(cols=cols, board=self.lookup_board, table_cols=self.table_col_names)
+        return F.Scope(cols=cols, board=self.lookup_board, table_cols=self.table_col_names,
+                       own_card=card.id if card is not None else None, own=own, rows=self.calc_rows)
+
+    def calc_rows(self, cid: str) -> list[tuple[int, Any]] | None:
+        """[(row label, row name)] of a calc table, None for anything else."""
+        c = self.cards.get(cid)
+        if not isinstance(c, TableCard) or not c.calc:
+            return None
+        if c.edited is None:
+            self._bring_edits_up_to_date(c)
+        name = c.edited_cols.name(c.calc["rownames"])
+        return [(int(lab), E.jsonable(v)) for lab, v in zip(c.edited.index, c.edited[name].tolist())
+                if not CT.is_missing(v)]
+
+    def _row_name(self, cid: str, label: int):
+        c = self.cards.get(cid)
+        if not isinstance(c, TableCard) or not c.calc or c.edited is None:
+            return None
+        name = c.edited_cols.name(c.calc["rownames"])
+        if label not in c.edited.index:
+            return None
+        v = c.edited.at[label, name]
+        return None if CT.is_missing(v) else E.jsonable(v)
+
+    def _rowcol_name(self, cid: str) -> str | None:
+        c = self.cards.get(cid)
+        if not isinstance(c, TableCard) or not c.calc:
+            return None
+        return c.edited_cols.name(c.calc["rownames"])
 
     # ---- DAG -------------------------------------------------------------------------
 
@@ -420,6 +466,9 @@ class Board:
     # ---- node graph: finer than cards, so a table can use a calc value computed from it ----
 
     def nodes_of(self, c: Card) -> list[tuple]:
+        if isinstance(c, TableCard) and c.calc:
+            # a calc table checks loops between its own cells as it computes them
+            return [("b", c.id), ("ct", c.id), ("card", c.id)]
         if isinstance(c, TableCard):
             return [("b", c.id)] + [("f", c.id, f["col"]) for f in c.formulas] + [("card", c.id)]
         if isinstance(c, CalcCard):
@@ -428,6 +477,8 @@ class Board:
 
     def _col_node(self, cid: str, colid: str) -> tuple:
         c = self.cards.get(cid)
+        if isinstance(c, TableCard) and c.calc:
+            return ("ct", cid)
         if isinstance(c, TableCard) and c.is_formula(colid):
             return ("f", cid, colid)
         return ("b", cid)
@@ -456,6 +507,11 @@ class Board:
                     d |= {x for x in self._ast_deps(rows["ast"], None) if x[1] != cid}
                 return d
             return set()
+        if kind == "ct":
+            d = {("b", cid)}
+            for ast in [f.get("ast") for f in c.formulas] + [o.get("ast") for o in c.overrides()]:
+                d |= {x for x in self._ast_deps(ast, None) if x[1] != cid}
+            return d
         if kind == "f":
             f = next((f for f in c.formulas if f["col"] == n[2]), None)
             d = {("b", cid)} | (self._ast_deps(f.get("ast"), cid) if f else set())
@@ -576,12 +632,17 @@ class Board:
                     self._compute_formula(c, n[2])
             elif kind == "v":
                 self._compute_value(c, n[2])
+            elif kind == "ct":
+                if c.df is not None:
+                    CT.Evaluator(self, c).run()
         except (CommandError, R.RecipeError, E.EditError, F.FormulaError) as e:
             if kind == "b":
                 c.error, c.df = getattr(e, "message", None) or str(e), None
         except Exception as e:  # noqa: BLE001 - surface pandas errors on the card
             if kind == "b":
                 c.error, c.df = f"{type(e).__name__}: {e}", None
+            elif kind == "ct":
+                c.error = f"{type(e).__name__}: {e}"
 
     def _carry_view_cache(self, c: TableCard) -> None:
         """Keep the sort order and filter mask when only cell values outside every sort and
@@ -1037,6 +1098,8 @@ class Board:
         c.edited = E.apply(c.edited, cols, e)
         c.edits.append(e)
         c.edited_log = [x["n"] for x in c.edits]
+        if c.calc:
+            self._check_calc_shape(c)
         prev = getattr(c, "_touched", set()) if c.id in self.dirty or getattr(c, "_touched", None) is not None else set()
         self.mark_dirty(c.id)
         if e["op"] in ("at", "loc") and prev is not None:
@@ -1049,6 +1112,8 @@ class Board:
 
     def cmd_edit_cell(self, card: str, row: int, col: str, text: Any) -> dict:
         c = self._source(card)
+        if c.calc:
+            return self._calc_edit(c, int(row), col, text)
         self._check_plain_cols(c, [col])
         name = c.edited_cols.name(col)
         kind = E.kind_of(c.edited[name])
@@ -1070,6 +1135,13 @@ class Board:
 
     def cmd_paste_block(self, card: str, rows: list[int], cols: list[str], values: list[list[Any]]) -> dict:
         c = self._source(card)
+        if c.calc:
+            if len(values) != len(rows) or any(len(r) != len(cols) for r in values):
+                raise CommandError("The pasted block does not match the selection.")
+            for r, vals in zip(rows, values):
+                for col, v in zip(cols, vals):
+                    self._calc_edit(c, int(r), col, v)
+            return {}
         self._check_plain_cols(c, cols)
         if len(values) != len(rows) or any(len(r) != len(cols) for r in values):
             raise CommandError("The pasted block does not match the selection.")
@@ -1094,6 +1166,15 @@ class Board:
 
     def cmd_clear_cells(self, card: str, rows: list[int], cols: list[str]) -> dict:
         c = self._source(card)
+        if c.calc:
+            keys = {(int(r), x) for r in rows for x in cols}
+            if any((o["row"], o["col"]) in keys for o in c.overrides()):
+                self.touch(card)
+                c.calc["cells"] = [o for o in c.overrides() if (o["row"], o["col"]) not in keys]
+                self.mark_dirty(card)
+            cols = [x for x in cols if not c.is_formula(x)]
+            if not cols:
+                return {}
         return self._raw_block(c, rows, cols, [[None] * len(cols) for _ in rows])
 
     def _check_rows(self, c: TableCard, rows) -> None:
@@ -1128,6 +1209,14 @@ class Board:
         c = self._source(card)
         if not rows:
             return {}
+        if c.calc:
+            gone = {int(r) for r in rows}
+            users = self._row_users(card, gone)
+            if users:
+                raise CommandError(users)
+            if any(o["row"] in gone for o in c.overrides()):
+                self.touch(card)
+                c.calc["cells"] = [o for o in c.overrides() if o["row"] not in gone]
         self._add_edit(c, {"op": "delete_rows", "labels": [int(r) for r in rows]})
         return {}
 
@@ -1150,6 +1239,10 @@ class Board:
         if plain and c.derived:
             raise CommandError("Columns of a derived table come from its recipe; detach it to delete them.")
         self.touch(c.id)
+        if c.calc:
+            if c.calc["rownames"] in cols:
+                raise CommandError("This column holds the row names of the calc table; it cannot be deleted.")
+            c.calc["cells"] = [o for o in c.overrides() if o["col"] not in cols]
         if formula_cols:
             c.formulas = [f for f in c.formulas if f["col"] not in formula_cols]
             self.mark_dirty(c.id)
@@ -1460,9 +1553,11 @@ class Board:
     def cmd_add_formula_column(self, card: str, name: str, text: str, after: str | None = None) -> dict:
         c = self.table(card)
         name = N.validate(name, c.cols.names(), what="column name")
-        ast = self._parse_formula(text, self.scope(c))
         self.touch(card)
         cid = c.new_col_id()
+        ast = self._parse_formula(text, self.scope(c, own=(name, cid)))
+        if c.calc and len(c.df) * (len(c.cols.pairs) + 1) > CT.MAX_CELLS:
+            raise CommandError(f"A calc table holds at most {CT.MAX_CELLS:,} cells.")
         f = {"col": cid, "name": name, "ast": ast, "text": text}
         c.formulas.append(f)
         self._check_loops()
@@ -1481,7 +1576,7 @@ class Board:
         if name is not None and name != f["name"]:
             f["name"] = N.validate(name, [n for i, n in c.cols.pairs if i != col], what="column name")
         if text is not None:
-            f["ast"] = self._parse_formula(text, self.scope(c, upto_col=col))
+            f["ast"] = self._parse_formula(text, self.scope(c, upto_col=col, own=(f["name"], col)))
             f["text"] = text
         self._check_loops()
         self.mark_dirty(card)
@@ -1554,6 +1649,204 @@ class Board:
         self.mark_dirty(card)
         return {"warning": f"Used by {', '.join(users)}" if users else None}
 
+    # -- calc tables (SPEC 8.3)
+
+    def _calc_table(self, card: str) -> TableCard:
+        c = self._source(card)
+        if not c.calc:
+            raise CommandError(f"“{c.name}” is not a calc table.")
+        return c
+
+    def _check_calc_shape(self, c: TableCard) -> None:
+        n = len(c.edited) * (len(c.edited_cols.pairs) + len(c.formulas))
+        if n > CT.MAX_CELLS:
+            raise CommandError(f"A calc table holds at most {CT.MAX_CELLS:,} cells; this would make {n:,}.")
+        rn = c.calc["rownames"]
+        if rn not in c.edited_cols.ids():
+            raise CommandError("The row-name column of this calc table is missing.")
+        seen: dict = {}
+        for v in c.edited[c.edited_cols.name(rn)].tolist():
+            if CT.is_missing(v):
+                continue
+            key = float(v) if isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, bool) \
+                else N.fold(str(v))
+            if key in seen:
+                raise CommandError(f"Row names must be unique: “{E.jsonable(v)}” is used twice.")
+            seen[key] = True
+
+    def _row_users(self, card: str, labels: set[int]) -> str | None:
+        """A message naming the formulas that refer to these rows of a calc table by name."""
+        users: list[str] = []
+        for c in self.cards.values():
+            for where, ast in self._named_asts(c):
+                if any(cid == card and lab in labels for cid, lab in F.row_refs(ast)):
+                    users.append(where)
+        if not users:
+            return None
+        c = self.cards[card]
+        names = sorted({str(self._row_name(card, lab)) for lab in labels
+                        if any(cid == card and x == lab for o in self.cards.values()
+                               for _w, a in self._named_asts(o) for cid, x in F.row_refs(a))})
+        rows = ", ".join(f"“{n}”" for n in names)
+        return (f"Row{'s' if len(names) > 1 else ''} {rows} of {c.name} {'are' if len(names) > 1 else 'is'} used by "
+                f"{', '.join(dict.fromkeys(users))}. Change those formulas first.")
+
+    def _named_asts(self, c: Card) -> list[tuple[str, dict]]:
+        out: list[tuple[str, dict]] = []
+        if isinstance(c, TableCard):
+            out += [(f"{c.name}[{f['name']}]", f["ast"]) for f in c.formulas if f.get("ast")]
+            out += [(f"a format of {c.name}", r["ast"]) for r in c.view.get("formats", []) if r.get("ast")]
+            if c.view.get("rows", {}).get("ast"):
+                out.append((f"the row filter of {c.name}", c.view["rows"]["ast"]))
+            for o in c.overrides():
+                if o.get("ast"):
+                    rn = self._row_name(c.id, o["row"])
+                    row = F._render_key(rn, F.FUNCTION_NAMES) if rn is not None else "?"
+                    col = c.cols.name(o["col"]) if o["col"] in c.cols.ids() else o["col"]
+                    out.append((f"{c.name}{N.quote_column(col)}@{row}", o["ast"]))
+        elif isinstance(c, CalcCard):
+            out += [(v["name"], v["ast"]) for v in c.values if v.get("ast")]
+        return out
+
+    def _calc_edit(self, c: TableCard, row: int, col: str, text: Any) -> dict:
+        """Typing into a calc table: “=…” is a formula for that cell; a value in a formula
+        column overrides the column's formula; a value elsewhere is an ordinary edit."""
+        if isinstance(text, str) and text.strip().startswith("=") and text.strip() != "=":
+            return self.cmd_set_cell_formula(c.id, row, col, text)
+        if row not in c.edited.index:
+            raise CommandError("That row no longer exists.")
+        if c.is_formula(col):
+            self.touch(c.id)
+            c.calc["cells"] = [o for o in c.overrides() if not (o["row"] == row and o["col"] == col)]
+            if not (text is None or (isinstance(text, str) and not text.strip())):
+                kind = E.kind_of(c.df[c.cols.name(col)]) if c.df is not None else "text"
+                value = E.parse_value(text, kind if kind in E.KINDS else "text")
+                c.calc["cells"].append({"row": row, "col": col, "value": value})
+            self.mark_dirty(c.id)
+            return {"changed": True}
+        if c.override(row, col):
+            self.touch(c.id)
+            c.calc["cells"] = [o for o in c.overrides() if not (o["row"] == row and o["col"] == col)]
+            self.mark_dirty(c.id)
+            name = c.edited_cols.name(col)
+            value = E.parse_value(text, E.kind_of(c.edited[name]))
+            prev = E.jsonable(c.edited.at[row, name])
+            if value != prev:
+                self._add_edit(c, {"op": "at", "row": row, "col": col, "value": value, "prev": prev})
+            return {"changed": True}
+        name = c.edited_cols.name(col)
+        value = E.parse_value(text, E.kind_of(c.edited[name]))
+        prev = E.jsonable(c.edited.at[row, name])
+        if value == prev:
+            return {"changed": False}
+        self._add_edit(c, {"op": "at", "row": row, "col": col, "value": value, "prev": prev})
+        return {"changed": True}
+
+    def cmd_set_cell_formula(self, card: str, row: int, col: str, text: str | None) -> dict:
+        """Give one cell of a calc table its own formula (no text: remove it)."""
+        c = self._calc_table(card)
+        row = int(row)
+        if row not in c.edited.index:
+            raise CommandError("That row no longer exists.")
+        if col not in c.cols.ids():
+            raise CommandError("That column no longer exists.")
+        if col == c.calc["rownames"]:
+            raise CommandError("Row names are typed in, not computed: they are how formulas find the rows.")
+        self.touch(card)
+        c.calc["cells"] = [o for o in c.overrides() if not (o["row"] == row and o["col"] == col)]
+        if text and text.strip().lstrip("=").strip():
+            ast = self._parse_formula(text, self.scope(c, own=(c.cols.name(col), col)))
+            c.calc["cells"].append({"row": row, "col": col, "ast": ast, "text": text})
+        self._check_loops()
+        self.mark_dirty(card)
+        self.recompute(only_upto=card)
+        return {"error": c.cell_errors.get((row, col))}
+
+    def cmd_new_calc_table(self, name: str = "", rows: int = 5, columns: list[dict] | None = None,
+                           data: dict | None = None, x=None, y=None) -> dict:
+        """A blank calc table; its first column holds the row names."""
+        if columns is None:
+            columns = [{"name": "item", "kind": "text"}, {"name": "value", "kind": "float"}]
+        if int(rows) * len(columns) > CT.MAX_CELLS:
+            raise CommandError(f"A calc table holds at most {CT.MAX_CELLS:,} cells.")
+        out = self.cmd_new_table(name=name or "calc table", rows=rows, columns=columns, data=data, x=x, y=y)
+        c = self.cards[out["card"]]
+        c.calc = {"rownames": c.base_cols.ids()[0], "cells": []}
+        self._bring_edits_up_to_date(c)
+        self._check_calc_shape(c)
+        return out
+
+    def cmd_copy_as_calc_table(self, card: str, rownames: str | None = None, name: str | None = None) -> dict:
+        """Copy a table's current values into a new calc table (no link to the original)."""
+        src = self.table(card)
+        ids = src.cols.ids()
+        rn = rownames or ids[0]
+        if rn not in ids:
+            raise CommandError("That column no longer exists.")
+        if len(src.df) * len(ids) > CT.MAX_CELLS:
+            raise CommandError(f"“{src.name}” has {len(src.df) * len(ids):,} cells; a calc table holds at most "
+                               f"{CT.MAX_CELLS:,}.")
+        df = src.df.copy()
+        df.columns = [src.cols.name(i) for i in ids]
+        c = self.add_table(df, name or f"{src.name} calc", near=card,
+                           origin={"type": "source", "file": None, "blank": True})
+        c.calc = {"rownames": c.base_cols.ids()[ids.index(rn)], "cells": []}
+        self._bring_edits_up_to_date(c)
+        self._check_calc_shape(c)
+        return {"card": c.id}
+
+    def cmd_promote_cell_formulas(self, card: str, col: str, text: str) -> dict:
+        """Turn the cells of a column that share one formula into the column's formula. The
+        other cells keep what they show: their values and formulas become overrides."""
+        c = self._calc_table(card)
+        if c.is_formula(col):
+            raise CommandError("This column already has a formula.")
+        if col == c.calc["rownames"]:
+            raise CommandError("Row names are typed in, not computed.")
+        namer = self.namer(c)
+        same = [o for o in c.overrides() if o["col"] == col and o.get("ast") and F.render(o["ast"], namer) == text]
+        if not same:
+            raise CommandError("No cell of this column has that formula.")
+        self.touch(card)
+        name = c.edited_cols.name(col)
+        keep = {o["row"] for o in c.overrides() if o["col"] == col}
+        values = c.edited[name]
+        cells = [o for o in c.overrides() if o not in same]
+        for r in c.edited.index:
+            if r not in keep and not CT.is_missing(values.at[r]):
+                cells.append({"row": int(r), "col": col, "value": E.jsonable(values.at[r])})
+        c.calc["cells"] = cells
+        self._add_edit(c, {"op": "delete_columns", "cols": [col]})
+        c.formulas.append({"col": col, "name": name, "ast": same[0]["ast"], "text": text})
+        self._check_loops()
+        self.mark_dirty(card)
+        self.recompute(only_upto=card)
+        return {}
+
+    def calc_meta(self, c: TableCard) -> dict:
+        namer = self.namer(c)
+        cells = []
+        groups: dict[tuple[str, str], int] = {}
+        for o in c.overrides():
+            if o.get("ast"):
+                try:
+                    text = F.render(o["ast"], namer)
+                except Exception:  # noqa: BLE001 - a deleted reference: keep what was typed
+                    text = o.get("text", "")
+                if o["col"] not in {f["col"] for f in c.formulas} and o["col"] in c.cols.ids():
+                    groups[(o["col"], text)] = groups.get((o["col"], text), 0) + 1
+            else:
+                text = None
+            cells.append({"row": o["row"], "col": o["col"], "text": text, "value": E.jsonable(o.get("value")),
+                          "error": c.cell_errors.get((o["row"], o["col"])), "rowname": self._row_name(c.id, o["row"])})
+        keys = {(o["row"], o["col"]) for o in c.overrides()}
+        errors = [{"row": r, "col": col, "error": msg, "rowname": self._row_name(c.id, r)}
+                  for (r, col), msg in c.cell_errors.items() if (r, col) not in keys][:500]
+        suggest = [{"col": col, "text": text, "count": n} for (col, text), n in groups.items()
+                   if n >= 2 and "@" not in text]
+        return {"rownames": c.calc["rownames"], "cells": cells, "errors": errors, "suggest": suggest,
+                "max_cells": CT.MAX_CELLS}
+
     # -- custom functions
 
     def custom_specs(self) -> dict:
@@ -1575,7 +1868,8 @@ class Board:
     def _card_asts(self, c: Card) -> list[dict]:
         if isinstance(c, TableCard):
             return [f["ast"] for f in c.formulas if f.get("ast")] + \
-                   [r["ast"] for r in c.view.get("formats", []) if r.get("ast")]
+                   [r["ast"] for r in c.view.get("formats", []) if r.get("ast")] + \
+                   [o["ast"] for o in c.overrides() if o.get("ast")]
         if isinstance(c, CalcCard):
             return [v["ast"] for v in c.values if v.get("ast")]
         return []
@@ -1881,6 +2175,8 @@ class Board:
                                      "formula": f.get("text") if f else None,
                                      "formula_error": f.get("error") if f else None,
                                      "width": c.view.get("widths", {}).get(i)})
+                if c.calc:
+                    d["calc"] = self.calc_meta(c)
                 d.update(origin={k: v for k, v in c.origin.items() if k != "detached_from"},
                          derived=c.derived, frozen=c.frozen,
                          nrows=0 if c.df is None else len(c.df),

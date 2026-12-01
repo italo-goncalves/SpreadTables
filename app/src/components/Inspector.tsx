@@ -201,6 +201,96 @@ function Changes({ t }: { t: TableMeta }) {
   );
 }
 
+function rowLabel(name: unknown, pos?: string) {
+  return name === null || name === undefined ? pos ?? "unnamed row" : String(name);
+}
+
+/** A calc table: the selected cell's own formula, suggestions and every cell formula. */
+function CalcTableSection({ t }: { t: TableMeta }) {
+  const calc = t.calc!;
+  const sel = useStore((s) => s.selection);
+  const one = sel && sel.card === t.id && sel.rows.length === 1 && sel.cols.length === 1 ? { row: sel.rows[0], col: sel.cols[0] } : null;
+  const own = one ? calc.cells.find((c) => c.row === one.row && c.col === one.col) : undefined;
+  const [text, setText] = useState(own?.text ?? "=");
+  const [adding, setAdding] = useState(false);
+  useEffect(() => {
+    setText(own?.text ?? "=");
+    setAdding(false);
+  }, [own?.text, one?.row, one?.col]);
+  const colName = (id: string) => t.columns.find((c) => c.id === id)?.name ?? "?";
+  const isRowNames = one?.col === calc.rownames;
+  const colErr = one ? calc.errors.find((e) => e.row === one.row && e.col === one.col)?.error : undefined;
+  return (
+    <div className="insp-sec">
+      <h4>Calc table</h4>
+      <div className="muted small" style={{ marginBottom: 8 }}>
+        Rows are named in <span className="tk-column mono">[{colName(calc.rownames)}]</span>. Type <span className="mono">=…</span> in a cell to give it its own formula; other formulas reach it as{" "}
+        <span className="mono">[column]@row</span>.
+      </div>
+      {one && !isRowNames && (
+        <div style={{ marginBottom: 10 }}>
+          <div className="small" style={{ marginBottom: 4 }}>
+            Selected cell <span className="tk-column mono">[{colName(one.col)}]</span>
+            {own?.rowname !== undefined && own?.rowname !== null && <span className="mono">@{String(own.rowname)}</span>}
+          </div>
+          {own && !own.text ? (
+            <div className="small">
+              Fixed value <span className="mono">{fmt(own.value)}</span> over the column&apos;s formula.
+            </div>
+          ) : !own && !adding ? (
+            <button className="btn outline" onClick={() => setAdding(true)}>
+              <I.plus /> Give this cell its own formula
+            </button>
+          ) : (
+            <FormulaInput
+              value={text}
+              onChange={setText}
+              card={t.id}
+              col={one.col}
+              onSubmit={() => text !== (own?.text ?? "=") && cmd("set_cell_formula", { card: t.id, row: one.row, col: one.col, text })}
+            />
+          )}
+          {(own?.error || colErr) && <div className="fx-msg err">{own?.error ?? colErr}</div>}
+          {own && (
+            <button className="btn outline" style={{ marginTop: 6 }} onClick={() => cmd("set_cell_formula", { card: t.id, row: one.row, col: one.col, text: null })}>
+              {t.columns.find((c) => c.id === one.col)?.formula ? "Use the column's formula" : "Remove the cell's formula"}
+            </button>
+          )}
+        </div>
+      )}
+      {calc.suggest.map((g) => (
+        <div key={g.col + g.text} className="fx-msg" style={{ marginBottom: 8 }}>
+          {g.count} cells of <span className="tk-column mono">[{colName(g.col)}]</span> share <span className="mono">{g.text}</span>.
+          <button className="btn outline" style={{ marginTop: 6 }} onClick={() => cmd("promote_cell_formulas", { card: t.id, col: g.col, text: g.text })}>
+            Make it the column&apos;s formula
+          </button>
+        </div>
+      ))}
+      {calc.cells.length === 0 && <div className="muted small">No cell has its own formula yet.</div>}
+      {calc.cells.slice(0, 60).map((c) => (
+        <div key={`${c.row}|${c.col}`} style={{ marginBottom: 6 }}>
+          <span className="tk-column mono small">[{colName(c.col)}]</span>
+          <span className="mono small">@{rowLabel(c.rowname)}</span>{" "}
+          <span className="mono small muted" style={{ wordBreak: "break-all" }}>
+            {c.text ?? `= ${fmt(c.value)} (fixed)`}
+          </span>
+          {c.error && <div className="fx-msg err">{c.error}</div>}
+        </div>
+      ))}
+      {calc.cells.length > 60 && <div className="muted small">and {calc.cells.length - 60} more.</div>}
+      {calc.errors.length > 0 && (
+        <div className="fx-msg err">
+          {calc.errors.length} cell{calc.errors.length > 1 ? "s" : ""} filled by a column formula ha{calc.errors.length > 1 ? "ve" : "s"} an error, first{" "}
+          <span className="mono">
+            [{colName(calc.errors[0].col)}]@{rowLabel(calc.errors[0].rowname)}
+          </span>
+          : {calc.errors[0].error}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TableInspector({ t }: { t: TableMeta }) {
   const selCol = useStore((s) => s.selectedCol);
   const src = t.derived ? t.origin.recipe!.inputs.map((i) => getCard(i)?.name).join(" + ") : null;
@@ -224,6 +314,7 @@ function TableInspector({ t }: { t: TableMeta }) {
         </div>
       </div>
       {selCol?.card === t.id && <ColumnSection t={t} colId={selCol.col} />}
+      {t.calc && <CalcTableSection t={t} />}
       {t.derived && (
         <div className="insp-sec">
           <h4>

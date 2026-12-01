@@ -420,3 +420,9 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .find-bar .btn.toggle.on { background: var(--st-orange-chip); color: var(--st-orange); }
 .notice.err { background: rgba(255, 107, 107, 0.14); }
 .toast-action { margin-left: 10px; height: 22px; }
+
+/* a narrow window: the toolbar's text buttons keep only their icons (their titles still explain them) */
+@media (max-width: 1180px) {
+  .topbar .btn:not(.icon) { font-size: 0; gap: 0; padding: 0 7px; }
+  .topbar .btn:not(.icon) .kbd { display: none; }
+}

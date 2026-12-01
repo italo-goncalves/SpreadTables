@@ -70,6 +70,66 @@ def single_value(s):
     return s.iloc[0]
 
 
-HELPERS = {"flat_columns": flat_columns, "summary": summary, "to_bool": to_bool, "single_value": single_value}
+def is_true(x):
+    """A condition for one row: missing counts as false."""
+    return False if x is None or x is pd.NA or (isinstance(x, float) and x != x) else bool(x)
+
+
+def tidy(values, index=None):
+    """A column from Python values: numbers, true/false, dates or text when they all agree."""
+    s = pd.Series(values, index=index, dtype=object)
+    present = s[s.notna()]
+    if not len(present):
+        return s.astype("float64")
+    if all(isinstance(v, (bool, np.bool_)) for v in present):
+        return s.astype("boolean")
+    if all(isinstance(v, (int, float, np.integer, np.floating)) and not isinstance(v, (bool, np.bool_))
+           for v in present):
+        whole = all(float(v).is_integer() for v in present) and all(
+            isinstance(v, (int, np.integer)) for v in present)
+        return s.astype("Int64") if whole and len(present) < len(s) else s.astype("int64" if whole else "float64")
+    if all(isinstance(v, str) for v in present):
+        return s.astype("str")
+    if all(isinstance(v, pd.Timestamp) for v in present):
+        return pd.to_datetime(s)
+    return s
+
+
+def scan(n, step, first, groups=None, index=None):
+    """A column computed one row at a time (PREV): `step(i, prev)` gives row i from the value
+    of the row before (in the same group when `groups` is given); the first row (of each
+    group) gets `first(i)` as its row before."""
+    out = [None] * n
+    last = {}
+    prev = None
+    for i in range(n):
+        if groups is None:
+            before = first(i) if i == 0 else prev
+        else:
+            g = groups[i]
+            before = last[g] if g in last else first(i)
+        v = step(i, before)
+        out[i] = v
+        if groups is None:
+            prev = v
+        else:
+            last[groups[i]] = v
+    return tidy(out, index)
+
+
+def cell(df, key_col, key, col):
+    """The value of `col` in the row of a calc table whose row name (in `key_col`) is `key`,
+    missing when no row has that name. `key` may be a column: one value for each of its rows."""
+    names = df[key_col]
+    if not isinstance(key, pd.Series) and pd.isna(key):
+        return pd.NA
+    if isinstance(key, pd.Series):
+        return key.map(pd.Series(df[col].to_numpy(), index=names.to_numpy()))
+    hit = df.loc[names == key, col]
+    return hit.iloc[0] if len(hit) else pd.NA
+
+
+HELPERS = {"flat_columns": flat_columns, "summary": summary, "to_bool": to_bool, "single_value": single_value,
+           "is_true": is_true, "tidy": tidy, "scan": scan, "cell": cell}
 
 _ = np  # keep numpy imported for helpers that may need it

@@ -96,7 +96,7 @@ export function lex(src: string, keepSpace = false): Token[] {
       i += op.length;
       continue;
     }
-    if ("(),".includes(ch)) toks.push({ kind: "punct", text: ch, start: i, end: i + 1, value: ch });
+    if ("(),@".includes(ch)) toks.push({ kind: "punct", text: ch, start: i, end: i + 1, value: ch });
     else {
       // keep surrogate pairs together
       const cp = src.codePointAt(i)!;

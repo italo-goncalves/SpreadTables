@@ -131,6 +131,7 @@ export function tableMenu(c: TableMeta): MenuItem[] {
           { label: "Edit recipe…", onClick: () => reshape(String(c.origin.recipe?.op), c.origin.recipe!.inputs[0], c.id) },
         ] as MenuItem[])
       : ([{ label: "Add rows", onClick: () => cmd("insert_rows", { card: c.id, count: 1 }) }] as MenuItem[])),
+    ...(c.calc ? [] : ([{ label: "Copy as calc table…", onClick: () => useStore.setState({ dialog: { kind: "copycalc", card: c.id } }) }] as MenuItem[])),
     { label: "Duplicate", onClick: () => cmd("duplicate_card", { card: c.id }) },
     { label: "Export…", onClick: () => exportTables([c.id]) },
     "-",
@@ -160,6 +161,11 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
             </Chip>
           )}
           {c.frozen && <Chip cls="muted">frozen</Chip>}
+          {c.calc && (
+            <Chip cls="muted" title="A calc table: any cell can have its own formula, and formulas reach cells by row name, as in [value]@Revenue.">
+              calc table
+            </Chip>
+          )}
           {nf > 0 && (
             <Chip cls="flow" title="Clear the column filters" onClick={() => cmd("clear_filter", { card: c.id })}>
               {nf} filter{nf > 1 ? "s" : ""} ×
