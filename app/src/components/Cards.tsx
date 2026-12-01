@@ -5,13 +5,14 @@ import { deleteCard, exportTables, newPlot, openSolver, reshape, summaryStats } 
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { usePrefs } from "../prefs";
-import { card as getCard, cmd, MenuItem, statsOn, toggleStats, useStore } from "../store";
+import { card as getCard, cmd, MenuItem, statsOn, toggleStats, trackBusy, useBusy, useStore } from "../store";
 import type { CalcMeta, CardMeta, PlotMeta, TableMeta } from "../types";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { I } from "./icons";
 import { nearestLevel } from "../zoom";
 import { buildSpec } from "./plotspec";
 import { FindBar, openFind } from "./FindBar";
+import { FormatBar } from "./FormatBar";
 import { TableGrid } from "./TableGrid";
 
 function Title({ c }: { c: CardMeta }) {
@@ -53,13 +54,14 @@ function Title({ c }: { c: CardMeta }) {
   );
 }
 
-function Shell({ c, cls, sub, chips, tools, children, menu }: { c: CardMeta; cls: string; sub?: ReactNode; chips?: ReactNode; tools?: ReactNode; children: ReactNode; menu: () => MenuItem[] }) {
+function Shell({ c, cls, sub, chips, tools, bar, children, menu }: { c: CardMeta; cls: string; sub?: ReactNode; chips?: ReactNode; tools?: ReactNode; bar?: ReactNode; children: ReactNode; menu: () => MenuItem[] }) {
   const selected = useStore((s) => s.selected === c.id);
   const lineage = useStore((s) => {
     if (!s.selected || s.selected === c.id) return false;
     return s.board.edges.some((e) => (e.from === s.selected && e.to === c.id) || (e.to === s.selected && e.from === c.id));
   });
   const progress = useStore((s) => s.progress[c.id]);
+  const busy = useBusy(c.id);
   return (
     <>
       <NodeResizer
@@ -77,6 +79,7 @@ function Shell({ c, cls, sub, chips, tools, children, menu }: { c: CardMeta; cls
       <Handle type="source" position={Position.Right} />
       {(c.dirty || progress) && <div className="shimmer" />}
       {progress && <div className="progress-label">{progress}</div>}
+      {busy && !progress && <div className="busy-spinner" role="status" aria-label="Updating" title="Updating…" />}
       <div className="card-head">
         <Title c={c} />
         {sub && <span className="card-sub">{sub}</span>}
@@ -95,6 +98,7 @@ function Shell({ c, cls, sub, chips, tools, children, menu }: { c: CardMeta; cls
           </button>
         </div>
       </div>
+      {bar}
       <div className="card-body">
         <ErrorBoundary label="card" compact resetKey={c.version}>
           {children}
@@ -162,6 +166,7 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
       cls={`table${c.derived ? " derived" : ""}`}
       sub={`${rows} × ${c.columns.length}`}
       menu={() => tableMenu(c)}
+      bar={!c.error && <FormatBar t={c} />}
       chips={
         <>
           {c.derived && (
@@ -241,8 +246,7 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
   useEffect(() => {
     if (!c || !host.current) return;
     let cancelled = false;
-    kernel
-      .call("plot_data", { card: c.id })
+    trackBusy([c.id], kernel.call("plot_data", { card: c.id }))
       .then(async (d) => {
         if (cancelled || !host.current) return;
         setErr(null);

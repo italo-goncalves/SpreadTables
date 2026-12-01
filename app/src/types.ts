@@ -7,6 +7,7 @@ export interface ColumnMeta {
   formula: string | null;
   formula_error: string | null;
   width: number | null;
+  rule?: ValidationRule | null;
 }
 
 export interface FormatRule {
@@ -40,6 +41,24 @@ export interface ViewState {
   rows?: { text: string; error: string | null }; // the row filter
   formats: FormatRule[];
   widths: Record<string, number>;
+  numfmt?: Record<string, NumberFormat>; // number formats by column
+}
+
+/** How a column's numbers are shown (a view setting). */
+export interface NumberFormat {
+  decimals?: number;
+  percent?: boolean;
+  thousands?: boolean;
+  sci?: boolean;
+  unit?: string;
+}
+
+/** What a typed-in column may hold. */
+export interface ValidationRule {
+  values?: unknown[];
+  min?: unknown;
+  max?: unknown;
+  required?: boolean;
 }
 
 interface CardBase {

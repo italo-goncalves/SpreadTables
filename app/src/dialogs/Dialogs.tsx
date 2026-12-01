@@ -10,7 +10,7 @@ import { saveScript } from "../actions";
 import { FileBrowser } from "./FileBrowser";
 import { FunctionHelpDialog } from "../formula/FunctionHelp";
 import { basename } from "../paths";
-import { CopyCalcDialog, FunctionsDialog, NewTableDialog, SolverDialog } from "./Tools";
+import { CopyCalcDialog, FunctionsDialog, NewTableDialog, SolverDialog, ValidationDialog } from "./Tools";
 import { forget, keepCol, keepCols, recall, remember, useRemembered } from "../remember";
 
 export function Dialog({ title, children, foot, wide, onClose }: { title: ReactNode; children: ReactNode; foot?: ReactNode; wide?: boolean; onClose?: () => void }) {
@@ -1224,6 +1224,8 @@ export function Dialogs() {
       return <NewTableDialog calc={!!d.calc} />;
     case "copycalc":
       return <CopyCalcDialog card={d.card} />;
+    case "validation":
+      return <ValidationDialog card={d.card} cols={d.cols} />;
     case "fnhelp":
       return <FunctionHelpDialog focus={d.focus} back={d.back} />;
     case "functions":

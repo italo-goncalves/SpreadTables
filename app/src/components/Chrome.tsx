@@ -24,7 +24,7 @@ import {
 } from "../actions";
 import { isTauri } from "../kernel/client";
 import { stepUiScale, usePrefs } from "../prefs";
-import { card as getCard, cmd, dismissToast, redo, S, setTheme, tables, toggleStats, undo, useStore } from "../store";
+import { card as getCard, cmd, dismissToast, redo, S, setTheme, tables, toggleStats, undo, useBusy, useStore } from "../store";
 import type { TableMeta } from "../types";
 import { openFind } from "./FindBar";
 import { openFunctionHelp } from "../formula/FunctionHelp";
@@ -157,12 +157,13 @@ export function StatusBar() {
   const c = useStore((s) => s.board.cards.find((x) => x.id === s.selected));
   const ms = useStore((s) => s.lastMs);
   const progress = useStore((s) => Object.values(s.progress)[0]);
+  const anyBusy = useBusy(null);
   const { zoom } = useViewport();
   const fmt = (n: number) => (Math.abs(n) >= 1e6 || Number.isInteger(n) ? n.toLocaleString() : Number(n.toPrecision(6)).toLocaleString());
   return (
     <footer className="statusbar">
       <span>
-        <span className={`status-dot ${ks}`} />
+        <span className={`status-dot ${ks}${anyBusy && ks === "ready" ? " busy" : ""}`} title={anyBusy ? "Computing…" : undefined} />
         {ks === "ready" ? "kernel ready" : ks === "connecting" ? "starting kernel…" : "kernel stopped"}
       </span>
       {c?.kind === "table" && (

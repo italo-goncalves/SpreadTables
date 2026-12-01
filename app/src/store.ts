@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { kernel, KernelError, KernelState } from "./kernel/client";
 import { usePrefs } from "./prefs";
@@ -20,6 +21,7 @@ export type DialogState =
   | { kind: "newtable"; calc?: boolean }
   | { kind: "copycalc"; card: string }
   | { kind: "fnhelp"; focus?: string; back?: DialogState }
+  | { kind: "validation"; card: string; cols: string[] }
   | { kind: "functions"; fn?: string | null }
   | { kind: "solver"; objective?: { card: string; value: string }; solver?: string }
   | null;
@@ -61,6 +63,7 @@ interface Store {
   menu: MenuState | null;
   toasts: Toast[];
   progress: Record<string, string>;
+  busy: Record<string, number>; // work in flight per card ("*": every card)
   selection: Selection | null;
   paletteOpen: boolean;
   theme: "dark" | "light";
@@ -88,6 +91,7 @@ export const useStore = create<Store>((set) => ({
   menu: null,
   toasts: [],
   progress: {},
+  busy: {},
   selection: null,
   paletteOpen: false,
   theme: savedTheme,
@@ -115,10 +119,67 @@ export function reportError(e: unknown) {
   else toast("error", String((e as Error)?.message ?? e));
 }
 
+// ---- busy cards ---------------------------------------------------------------------------------
+
+function bump(ids: string[], d: number) {
+  useStore.setState((s) => {
+    const busy = { ...s.busy };
+    for (const id of ids) {
+      busy[id] = (busy[id] ?? 0) + d;
+      if (busy[id] <= 0) delete busy[id];
+    }
+    return { busy };
+  });
+}
+
+/** Mark cards busy while `p` runs ("*": every card). */
+export function trackBusy<T>(ids: string[], p: Promise<T>): Promise<T> {
+  if (!ids.length) return p;
+  bump(ids, 1);
+  return p.finally(() => bump(ids, -1));
+}
+
+/** The cards a command can change: the cards it names and everything downstream of them;
+ *  every card when it names none (undo, redo, functions…). */
+export function affectedBy(params: Record<string, unknown>): string[] {
+  const named: string[] = [];
+  for (const k of ["card", "left", "right", "input"]) if (typeof params[k] === "string") named.push(params[k] as string);
+  if (Array.isArray(params.cards)) named.push(...(params.cards as string[]));
+  if (!named.length) return ["*"];
+  const edges = useStore.getState().board.edges;
+  const out = new Set(named);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const e of edges)
+      if (out.has(e.from) && !out.has(e.to)) {
+        out.add(e.to);
+        grew = true;
+      }
+  }
+  return [...out];
+}
+
+/** Is a card busy? True only after it has been busy for 150 ms, so quick updates don't flicker. */
+export function useBusy(id: string | null): boolean {
+  const raw = useStore((s) => (id === null ? Object.keys(s.busy).length > 0 : (s.busy[id] ?? 0) > 0 || (s.busy["*"] ?? 0) > 0));
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!raw) return setShown(false);
+    const t = setTimeout(() => setShown(true), 150);
+    return () => clearTimeout(t);
+  }, [raw]);
+  return shown;
+}
+
+/** Commands that change nothing a card shows: no busy spinner. */
+const QUIET = new Set(["move_card", "resize_card", "arrange", "arrange_size", "set_column_width", "count_duplicates"]);
+
 /** Run a board command; errors become toasts. Returns the result or undefined on error. */
 export async function cmd<T = any>(name: string, params: Record<string, unknown> = {}): Promise<T | undefined> {
   try {
-    const { result, ms } = await kernel.callRaw("command", { name, params });
+    const run = kernel.callRaw("command", { name, params });
+    const { result, ms } = await (QUIET.has(name) ? run : trackBusy(affectedBy(params), run));
     if (ms !== undefined) useStore.setState({ lastMs: ms });
     return result as T;
   } catch (e) {
@@ -166,11 +227,11 @@ export function setTheme(t: "dark" | "light") {
 }
 
 export async function undo() {
-  await call("undo");
+  await trackBusy(["*"], call("undo"));
 }
 
 export async function redo() {
-  await call("redo");
+  await trackBusy(["*"], call("redo"));
 }
 
 // ---- wiring --------------------------------------------------------------------------------

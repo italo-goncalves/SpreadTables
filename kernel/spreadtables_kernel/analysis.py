@@ -6,6 +6,7 @@ import io
 import json
 import math
 import re
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 import numpy as np
@@ -38,10 +39,43 @@ def _fmt_float(v: float, digits: int = 6) -> str:
     return s
 
 
-def format_series(s: pd.Series, digits: int = 6) -> list[str | None]:
+def format_number(v: float, fmt: dict, digits: int = 6) -> str:
+    """One number with a column's Number format: {"decimals": int, "percent", "thousands",
+    "sci": bool, "unit": str}; anything left out behaves as without a format."""
+    if math.isinf(v):
+        text = "∞" if v > 0 else "−∞"
+    else:
+        x = v * 100 if fmt.get("percent") else v
+        dec = fmt.get("decimals")
+        if fmt.get("sci"):
+            text = f"{x:.{3 if dec is None else dec}e}"
+        elif dec is not None:
+            # halves round away from zero, as in spreadsheets (0.125 -> 0.13), not to even
+            q = Decimal(repr(x)).quantize(Decimal(1).scaleb(-int(dec)), rounding=ROUND_HALF_UP)
+            text = format(q, f"{',' if fmt.get('thousands') else ''}.{int(dec)}f")
+        elif fmt.get("thousands"):
+            plain = _fmt_float(x, digits)
+            if "e" in plain:
+                text = plain
+            else:
+                whole, _, frac = plain.partition(".")
+                text = f"{int(whole):,}" + (("." + frac) if frac else "") if whole not in ("-", "-0") else plain
+        else:
+            text = _fmt_float(x, digits)
+        if fmt.get("percent"):
+            text += "%"
+    if fmt.get("unit"):
+        text += " " + str(fmt["unit"])
+    return text
+
+
+def format_series(s: pd.Series, digits: int = 6, fmt: dict | None = None) -> list[str | None]:
     kind = E.kind_of(s)
     na = s.isna().to_numpy()
     out: list[str | None]
+    if fmt and kind in ("float", "int"):
+        return [None if m else format_number(float(v), fmt, digits)
+                for v, m in zip(s.to_numpy(dtype="float64", na_value=np.nan), na)]
     if kind == "float":
         out = [None if m else _fmt_float(float(v), digits) for v, m in zip(s.to_numpy(dtype="float64", na_value=np.nan), na)]
     elif kind == "int":
@@ -195,7 +229,8 @@ def viewport(board: Board, card: str, r0: int, r1: int, cols: list[str] | None =
     sub = c.df.iloc[pos]
     arrays = {"_row": pa.array(sub.index.to_numpy(dtype="int64"), type=pa.int64())}
     for i in ids:
-        arrays[i] = pa.array(format_series(sub[c.cols.name(i)], max(1, min(15, int(digits)))), type=pa.string())
+        arrays[i] = pa.array(format_series(sub[c.cols.name(i)], max(1, min(15, int(digits))), number_format(c, i)),
+                             type=pa.string())
     if c.view.get("formats"):
         fm = apply_formats(board, c, pos, ids)
         for i, v in fm.items():
@@ -229,12 +264,16 @@ _DISPLAY_CHARS = {"float": set("0123456789.-+e∞−"), "int": set("0123456789-"
                   "date": set("0123456789-: ")}
 
 
-def _cell_matches(s: pd.Series, q: str, regex: bool, digits: int) -> np.ndarray:
+def number_format(c: TableCard, col: str) -> dict | None:
+    return (c.view.get("numfmt") or {}).get(col) or None
+
+
+def _cell_matches(s: pd.Series, q: str, regex: bool, digits: int, fmt: dict | None = None) -> np.ndarray:
     """(len(s),) bool: displayed text of each value contains q. Empty cells never match."""
-    chars = _DISPLAY_CHARS.get(E.kind_of(s))
+    chars = None if fmt else _DISPLAY_CHARS.get(E.kind_of(s))
     if not regex and chars is not None and not set(q.lower()) <= chars:
         return np.zeros(len(s), dtype=bool)
-    text = pd.Series(format_series(s, digits), dtype="object")
+    text = pd.Series(format_series(s, digits, fmt), dtype="object")
     return text.str.contains(q, case=False, regex=regex, na=False).to_numpy(dtype=bool)
 
 
@@ -250,8 +289,8 @@ def _find_args(board: Board, card: str, q: str, regex: bool, cols: list[str] | N
     ids = [i for i in (cols or c.cols.ids()) if i in c.cols.ids()]
     digits = max(1, min(15, int(digits)))
     view = c.view
-    key = (c.version, json.dumps([view.get("sort"), view.get("filters"), view.get("rows") and view["rows"]["text"]],
-                                 default=str), q, bool(regex), tuple(ids), digits)
+    key = (c.version, json.dumps([view.get("sort"), view.get("filters"), view.get("rows") and view["rows"]["text"],
+                                  view.get("numfmt")], default=str), q, bool(regex), tuple(ids), digits)
     return c, ids, digits, key
 
 
@@ -273,7 +312,7 @@ def find(board: Board, card: str, q: str, regex: bool = False, cols: list[str] |
     sub = c.df.iloc[pos]
     k = len(ids)
     if k and len(pos):
-        m = np.column_stack([_cell_matches(sub[c.cols.name(i)], q, regex, digits) for i in ids])
+        m = np.column_stack([_cell_matches(sub[c.cols.name(i)], q, regex, digits, number_format(c, i)) for i in ids])
         st["parts"].append(np.flatnonzero(m).astype(np.int64) + r0 * k)   # (row-major: along a row, then down)
     st["upto"] = r1
     st["flat"] = None
@@ -317,7 +356,7 @@ def find_hidden(board: Board, card: str, q: str, regex: bool = False, cols: list
     if mask is None:
         return {"hidden": 0}
     sub = c.df[~mask]
-    return {"hidden": int(sum(_cell_matches(sub[c.cols.name(i)], q, regex, digits).sum() for i in ids))}
+    return {"hidden": int(sum(_cell_matches(sub[c.cols.name(i)], q, regex, digits, number_format(c, i)).sum() for i in ids))}
 
 
 # =============================================================================
