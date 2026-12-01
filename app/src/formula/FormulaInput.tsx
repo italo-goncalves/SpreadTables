@@ -17,6 +17,8 @@ interface Props {
   onCheck?: (ok: boolean) => void;
   /** Body of a board function: its variables are the [columns] in scope. */
   fn?: { params: FuncParam[]; id?: string | null; name: string };
+  /** Clicking outside the box submits, as Enter does (an editor opened in place). */
+  submitOnBlur?: boolean;
 }
 
 interface Suggestion {
@@ -45,7 +47,7 @@ function highlight(text: string, errSpan?: [number, number] | null) {
   return out;
 }
 
-export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, autoFocus, placeholder, compact, onCheck, fn }: Props) {
+export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, autoFocus, placeholder, compact, onCheck, fn, submitOnBlur }: Props) {
   const ta = useRef<HTMLTextAreaElement>(null);
   const [check, setCheck] = useState<{ ok: boolean; code?: string; error?: { message: string; start: number; end: number } } | null>(null);
   const [caret, setCaret] = useState(0);
@@ -196,7 +198,11 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
           onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
           onKeyDown={onKeyDown}
           onFocus={() => setFocused(true)}
-          onBlur={() => setTimeout(() => setFocused(false), 120)}
+          onBlur={() => {
+            setTimeout(() => setFocused(false), 120);
+            // not when the whole window loses focus: the edit goes on when the user comes back
+            if (submitOnBlur && document.hasFocus()) onSubmit?.();
+          }}
         />
         {suggestions.list.length > 0 && (
           <div className="fx-suggest">

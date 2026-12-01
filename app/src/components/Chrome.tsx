@@ -192,17 +192,21 @@ export function MenuLayer() {
   useEffect(() => {
     if (!m) return;
     const close = () => useStore.setState({ menu: null });
+    // in the capture phase: the board's pan and drag handlers stop pointer events from bubbling
+    const outside = (e: Event) => !ref.current?.contains(e.target as Node) && close();
     const t = setTimeout(() => {
-      window.addEventListener("mousedown", close);
-      window.addEventListener("wheel", close);
+      window.addEventListener("pointerdown", outside, true);
+      window.addEventListener("wheel", outside, true);
     });
     const k = (e: KeyboardEvent) => e.key === "Escape" && close();
     window.addEventListener("keydown", k);
+    window.addEventListener("blur", close);
     return () => {
       clearTimeout(t);
-      window.removeEventListener("mousedown", close);
-      window.removeEventListener("wheel", close);
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("wheel", outside, true);
       window.removeEventListener("keydown", k);
+      window.removeEventListener("blur", close);
     };
   }, [m]);
   useEffect(() => {

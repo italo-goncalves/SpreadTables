@@ -261,7 +261,18 @@ export function Board() {
   }, [selected]);
 
   return (
-    <div className="board-wrap" ref={wrap}>
+    <div
+      className="board-wrap"
+      ref={wrap}
+      // the board's pan and drag handlers cancel the browser's own focus change, so a field
+      // being edited on a card would keep the focus: clicking anywhere else ends the edit
+      onPointerDownCapture={(e) => {
+        const a = document.activeElement as HTMLElement | null;
+        if (!a || !wrap.current?.contains(a) || !a.matches("input, textarea, [contenteditable]")) return;
+        const box = a.closest(".fx-wrap") ?? a;
+        if (!box.contains(e.target as globalThis.Node)) a.blur();
+      }}
+    >
       <ReactFlow
         nodes={nodes}
         edges={edges}
