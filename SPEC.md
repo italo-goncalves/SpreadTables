@@ -477,10 +477,14 @@ a target for one calc value (the objective).
 - **Methods (SciPy):** automatic (L-BFGS-B, or SLSQP with constraints, with a Powell
   fallback), Nelder–Mead, Powell, SLSQP, and differential evolution (global, needs
   bounds on every variable). A time limit stops the search and keeps the best values.
-- **Independent parts:** when the objective is a plain sum of calc values
-  (`=a + b + c`), there are no constraints, and each variable table feeds only one
-  term, each term is optimised on its own: same optimum, faster, and a kink in one
-  term (a square root reaching zero) no longer stalls the others.
+- **Independent parts:** when the objective is a plain sum of terms (calc values
+  `=a + b + c`, `=SUM(t[col])` over a calc table column, or cells `t[col]@row`), terms
+  that depend on different variables are optimised on their own: same optimum, faster,
+  and a kink in one term (a square root reaching zero) no longer stalls the others. A
+  variable table that feeds several terms is split by row: each variable cell is nudged
+  once to see which terms and constraints it moves, and terms that share a row (or a
+  constraint) are merged into one part. Each constraint goes with the part whose
+  variables move it.
 - **Speed:** each try writes the trial values without logging an edit and recomputes
   only the formulas between the changed tables and the objective.
 - **Result:** the best values are written as one ordinary cell edit per table, so the
@@ -508,6 +512,11 @@ the rest there is a separate kind of card, the **calc table** (decision in
 - **Formulas:** a column may have a formula for every row, and any cell may **override**
   it with its own value or formula. When several cells of a column follow the same
   pattern, the interface offers to turn them into the column's formula.
+- **Dependencies by column group:** the formula columns of a calc table are grouped by
+  the strongly connected components of their references to one another, and each group
+  is its own node in the recompute graph. So a table can hold a model's parameters and
+  its fit error (`RMSE`, read from a table that reads the parameters) without a false
+  loop; only a real circle of cells is an error.
 - **Types and size:** each column keeps one type; a cell formula of another type is an
   error at its span. A calc table holds at most about 10,000 cells.
 - **Renames and deletes:** renaming a row rewrites the formulas that name it; deleting a
@@ -537,11 +546,22 @@ the rest there is a separate kind of card, the **calc table** (decision in
   Hovering a series, axis or legend entry highlights the source column headers on
   the board and brightens the lineage edge. Hovering a column header shows a glow on every
   series that uses it.
+- **Log axes:** *log x* and *log y* in the Inspector, for numeric axes of point, line
+  and area marks. Values ≤ 0 are left off the axis and the card says how many.
 - **Scale:** if a table has more than about 50,000 rows, the kernel pre-aggregates
   (histograms, bar sums, binned 2D density for scatter plots) or draws a stratified
   sample, and the card says so ("sample of 50 000 of 9.8M rows").
 - The chart theme comes from the app's design tokens, so plots match the board in light and
   dark mode.
+
+### 9.1 Note cards
+
+A note card holds text in Markdown (headings, lists, emphasis, code, tables, links and
+images) to explain a board. Double-click, or the Inspector, edits it; Ctrl Enter saves
+and Escape cancels; each save is one undoable edit. Raw HTML is shown as text, links open
+only http(s), mailto and `#` targets, and images only http(s) or embedded PNG, JPEG, GIF
+and WebP. A note holds at most 200,000 characters. The exported script carries notes as
+comments.
 
 ## 10. Look and feel and brand
 

@@ -16,6 +16,7 @@ from .board import Board, CommandError, PlotCard
 MAX_POINTS = 20_000
 MARKS = ("point", "line", "bar", "area", "histogram", "box", "heatmap")
 AGGS = ("none", "sum", "mean", "median", "min", "max", "count")
+LOG_MARKS = ("point", "line", "area")   # marks that may use log axes (spec "xlog", "ylog")
 
 
 def _val(v):
@@ -99,6 +100,19 @@ def plot_data(board: Board, card: str) -> dict:
         fields["size"] = {"title": size, "col": spec.get("size")}
     if len(ys) > 1:
         fields["series"] = {"title": "series"}
+
+    # log axes (point, line and area): zero and negative values have no place on them
+    dropped = 0
+    if mark in LOG_MARKS:
+        for axis, key in (("x", "xlog"), ("y", "ylog")):
+            if spec.get(key) and axis in data.columns and fields.get(axis, {}).get("kind") in ("int", "float"):
+                v = pd.to_numeric(data[axis], errors="coerce")
+                bad = v.notna() & (v <= 0)
+                dropped += int(bad.sum())
+                data = data[~bad]
+                fields[axis]["log"] = True
+    if dropped:
+        fields["log_dropped"] = dropped
 
     if mark == "heatmap":
         ycol = "y" if ys else None

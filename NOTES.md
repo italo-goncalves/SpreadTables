@@ -357,6 +357,25 @@ terms in `GLOSSARY.md`.
   reply. Opening the help page from a dialog (the formula column dialog) returns to that
   dialog when the page closes.
 
+## Fitting gaps from the particle size sample (2026-12-10)
+
+Solving a curve-fitting assignment in the app showed five gaps; all are closed.
+- **Note card** (Markdown, rendered with `marked`; raw HTML escaped, link and image
+  targets allow-listed in `markdown.ts`).
+- **Log plot axes**, dropping values ≤ 0 in the kernel so Vega-Lite never sees them.
+- **Calc-table column groups** instead of one node per calc table, so parameters and the
+  fit error can share a table.
+- **Solver split by row**: probing each variable cell once costs one recompute per cell,
+  far less than a joint search. With it, five single-curve fits take 1.4 s instead of
+  8 s, and five 9-parameter mixtures in one calc table solve in about 85 s. Recompute
+  during the search is row-aware: a formula column that reads one row of a variable
+  table is recomputed only when that row's values change.
+- **Constraints per part**, so constraints no longer switch the split off. L-BFGS-B now
+  restarts from its own result (up to 5 times) while it still improves, because a split
+  part sometimes stopped early.
+- A new card created off screen is now brought into view once it reaches the board (its
+  selection used to arrive first, so the board did not pan to it).
+
 ## Known gaps
 
 - No interrupt for long computations; a runaway formula blocks the kernel until it ends.

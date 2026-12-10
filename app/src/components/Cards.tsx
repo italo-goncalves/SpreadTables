@@ -1,12 +1,13 @@
 import { Handle, NodeResizer, Position, useViewportStore as useFlowStore } from "@xyflow/react";
-import { memo, ReactNode, useEffect, useRef, useState } from "react";
+import { memo, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import embed, { Result } from "vega-embed";
 import { deleteCard, exportTables, newPlot, openSolver, reshape, summaryStats } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { usePrefs } from "../prefs";
 import { card as getCard, cmd, MenuItem, statsOn, toggleStats, useStore } from "../store";
-import type { CalcMeta, CardMeta, PlotMeta, TableMeta } from "../types";
+import type { CalcMeta, CardMeta, NoteMeta, PlotMeta, TableMeta } from "../types";
+import { renderMarkdown } from "../markdown";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { I } from "./icons";
 import { nearestLevel } from "../zoom";
@@ -246,7 +247,11 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
       .then(async (d) => {
         if (cancelled || !host.current) return;
         setErr(null);
-        setNote(d.sampled ? `sample of ${d.sampled.shown.toLocaleString()} of ${d.sampled.of.toLocaleString()} points` : null);
+        const notes = [
+          d.sampled ? `sample of ${d.sampled.shown.toLocaleString()} of ${d.sampled.of.toLocaleString()} points` : null,
+          d.fields?.log_dropped ? `${d.fields.log_dropped.toLocaleString()} values ≤ 0 left off the log axis` : null,
+        ].filter(Boolean);
+        setNote(notes.length ? notes.join(" · ") : null);
         const spec = buildSpec(d, c.spec, theme);
         view.current?.finalize();
         const r = await embed(host.current, spec as any, { actions: false, renderer: "canvas", tooltip: { theme: theme } });
@@ -452,6 +457,75 @@ export const CalcNode = memo(({ data }: { data: { id: string } }) => {
           </button>
         </div>
       </div>
+    </Shell>
+  );
+});
+
+// ---- note ------------------------------------------------------------------------------------
+
+export const NoteNode = memo(({ data }: { data: { id: string } }) => {
+  const c = useStore((s) => s.board.cards.find((x) => x.id === data.id)) as NoteMeta | undefined;
+  const editing = useStore((s) => s.editNote === data.id);
+  const [text, setText] = useState(c?.kind === "note" ? c.text : "");
+  const html = useMemo(() => (c?.kind === "note" ? renderMarkdown(c.text) : ""), [c]);
+  useEffect(() => {
+    if (c?.kind === "note" && !editing) setText(c.text);
+  }, [c, editing]);
+  if (!c || c.kind !== "note") return null;
+  const edit = (on: boolean) => useStore.setState({ editNote: on ? c.id : null });
+  const finish = (keep: boolean) => {
+    if (keep && text !== c.text) cmd("edit_note", { card: c.id, text });
+    if (!keep) setText(c.text);
+    edit(false);
+  };
+  return (
+    <Shell
+      c={c}
+      cls="note"
+      sub="note"
+      tools={
+        <button className="btn icon" title={editing ? "Done (Ctrl Enter)" : "Edit the text (or double-click it)"} onClick={() => (editing ? finish(true) : edit(true))}>
+          {editing ? <I.save /> : <I.brush />}
+        </button>
+      }
+      menu={() => [
+        { label: "Edit text", onClick: () => edit(true) },
+        { label: "Duplicate", onClick: () => cmd("duplicate_card", { card: c.id }) },
+        "-",
+        { label: "Delete card", danger: true, onClick: () => deleteCard(c.id) },
+      ]}
+    >
+      {editing ? (
+        <textarea
+          className="note-edit nodrag nowheel"
+          autoFocus
+          spellCheck
+          value={text}
+          placeholder={"# Heading\n\nWrite in Markdown: **bold**, *italic*, lists, tables, links."}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={() => document.hasFocus() && finish(true)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Escape") finish(false);
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) finish(true);
+          }}
+        />
+      ) : (
+        <div
+          className="note-view nowheel"
+          onDoubleClick={() => edit(true)}
+          onClick={(e) => {
+            // links open outside the app, never inside the board's window
+            const a = (e.target as HTMLElement).closest("a");
+            if (!a) return;
+            e.preventDefault();
+            const href = a.getAttribute("href");
+            if (href && !href.startsWith("#")) window.open(href, "_blank", "noopener,noreferrer");
+          }}
+        >
+          {c.text.trim() ? <div className="md" dangerouslySetInnerHTML={{ __html: html }} /> : <div className="muted small">Double-click to write a note in Markdown.</div>}
+        </div>
+      )}
     </Shell>
   );
 });

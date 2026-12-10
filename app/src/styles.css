@@ -441,3 +441,26 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .fn-help h4 { margin: 14px 0 6px; }
 .fn-help-row { display: grid; grid-template-columns: minmax(180px, 38%) 1fr; gap: 12px; padding: 6px 0; border-top: 1px solid var(--st-line); font-size: 12.5px; }
 .fn-help-row .tk-func { word-break: break-word; }
+
+/* ---- note cards (Markdown) ---- */
+.card.note::before { background: var(--st-muted); }
+.note-view { height: 100%; overflow: auto; padding: 0.6em 1em; cursor: text; user-select: text; }
+.note-edit { width: 100%; height: 100%; resize: none; border: 0; outline: none; padding: 0.6em 1em; background: var(--st-surface); color: var(--st-text); font: 0.85rem/1.5 ui-monospace, Consolas, monospace; }
+.note-source { min-height: 16em; resize: vertical; font: 0.85rem/1.5 ui-monospace, Consolas, monospace; }
+.md { font-size: 0.875rem; line-height: 1.55; color: var(--st-text); overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md h1, .md h2, .md h3, .md h4 { margin: 1em 0 0.4em; line-height: 1.25; }
+.md h1 { font-size: 1.35em; }
+.md h2 { font-size: 1.15em; }
+.md h3, .md h4 { font-size: 1em; }
+.md p, .md ul, .md ol, .md table, .md pre, .md blockquote { margin: 0 0 0.7em; }
+.md ul, .md ol { padding-left: 1.4em; }
+.md code { font: 0.9em ui-monospace, Consolas, monospace; background: var(--st-surface-2); padding: 0.05em 0.3em; border-radius: 3px; }
+.md pre { background: var(--st-surface-2); padding: 0.6em 0.8em; border-radius: 6px; overflow: auto; }
+.md pre code { background: none; padding: 0; }
+.md blockquote { border-left: 3px solid var(--st-line); padding-left: 0.8em; color: var(--st-muted); }
+.md table { border-collapse: collapse; }
+.md th, .md td { border: 1px solid var(--st-line); padding: 0.25em 0.6em; text-align: left; }
+.md a { color: var(--st-green); }
+.md img { max-width: 100%; }
+.md hr { border: 0; border-top: 1px solid var(--st-line); }

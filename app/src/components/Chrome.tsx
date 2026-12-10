@@ -6,6 +6,7 @@ import {
   importFile,
   newBoard,
   newCalc,
+  newNote,
   newPlot,
   newTable,
   newCalcTable,
@@ -114,6 +115,9 @@ export function TopBar() {
       </button>
       <button className="btn" onClick={() => newCalc()} title="New calc card">
         <I.calc /> Calc
+      </button>
+      <button className="btn" onClick={() => newNote()} title="New note: text in Markdown, for explanations and instructions">
+        <I.note /> Note
       </button>
       <button className="btn" onClick={() => openFunctions()} title="Board functions: your own formulas with typed variables">
         <I.fx /> Functions
@@ -302,6 +306,7 @@ function paletteItems(): PaletteItem[] {
     { group: "Help", label: "Formula functions (every function by category)", run: () => openFunctionHelp() },
     { group: "Board", label: "Solver…", run: () => openSolver() },
     { group: "Board", label: "New calc card", run: () => newCalc() },
+    { group: "Board", label: "New note (Markdown)", run: () => newNote() },
     { group: "Board", label: "Fit board in view", kbd: "Shift F", run: () => window.dispatchEvent(new Event("st-fit")) },
     { group: "Board", label: "Arrange board automatically", kbd: "Shift L", run: () => window.dispatchEvent(new Event("st-arrange")) },
     { group: "Board", label: "Zoom in", kbd: "Ctrl +", run: () => window.dispatchEvent(new CustomEvent("st-zoom", { detail: "in" })) },

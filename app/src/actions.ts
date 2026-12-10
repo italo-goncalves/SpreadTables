@@ -179,6 +179,11 @@ export async function newCalc() {
   if (r) useStore.setState({ selected: r.card });
 }
 
+export async function newNote() {
+  const r = await cmd<{ card: string }>("new_note", { text: "" });
+  if (r) useStore.setState({ selected: r.card, editNote: r.card });
+}
+
 export async function newPlot(cardId: string) {
   const r = await cmd<{ card: string }>("new_plot", { card: cardId });
   if (r) useStore.setState({ selected: r.card });

@@ -94,6 +94,8 @@ export interface PlotSpec {
   agg: string;
   bins: number;
   points?: string[]; // line plots: y columns drawn as points only
+  xlog?: boolean; // point, line and area plots: logarithmic axes
+  ylog?: boolean;
 }
 
 export interface PlotMeta extends CardBase {
@@ -115,7 +117,13 @@ export interface CalcMeta extends CardBase {
   values: CalcValue[];
 }
 
-export type CardMeta = TableMeta | PlotMeta | CalcMeta;
+/** A Markdown note (no data, no formulas). */
+export interface NoteMeta extends CardBase {
+  kind: "note";
+  text: string;
+}
+
+export type CardMeta = TableMeta | PlotMeta | CalcMeta | NoteMeta;
 
 export interface EdgeMeta {
   from: string;

@@ -63,6 +63,7 @@ interface Store {
   progress: Record<string, string>;
   selection: Selection | null;
   paletteOpen: boolean;
+  editNote: string | null; // a note card open for editing on the board
   theme: "dark" | "light";
   showStats: Record<string, boolean>;
   lastMs: number | null;
@@ -90,6 +91,7 @@ export const useStore = create<Store>((set) => ({
   progress: {},
   selection: null,
   paletteOpen: false,
+  editNote: null,
   theme: savedTheme,
   showStats: {},
   lastMs: null,

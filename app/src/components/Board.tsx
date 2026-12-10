@@ -25,10 +25,10 @@ import { importFile, newCalc, newTable, openBoard } from "../actions";
 import { cmd, useStore } from "../store";
 import { levelAtOrBelow, MAX_ZOOM, MIN_ZOOM, nearestLevel, setZoomSource, stepLevel } from "../zoom";
 import { nearestSides, Rect, Side } from "../edgeSides";
-import { CalcNode, PlotNode, TableNode } from "./Cards";
+import { CalcNode, NoteNode, PlotNode, TableNode } from "./Cards";
 import { I } from "./icons";
 
-const nodeTypes = { table: TableNode, plot: PlotNode, calc: CalcNode };
+const nodeTypes = { table: TableNode, plot: PlotNode, calc: CalcNode, note: NoteNode };
 
 const POSITION: Record<Side, Position> = { left: Position.Left, right: Position.Right, top: Position.Top, bottom: Position.Bottom };
 
@@ -270,12 +270,15 @@ export function Board() {
     return () => window.removeEventListener("st-arrange", arrange);
   }, [rf]);
 
-  // focus a newly selected card if it is off screen
+  // focus a newly selected card if it is off screen; a card just created may reach the
+  // board after its selection does, so this waits for it once per selection
   const selected = useStore((s) => s.selected);
+  const focusedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!selected) return;
+    if (!selected || focusedFor.current === selected) return;
     const c = cards.find((x) => x.id === selected);
     if (!c) return;
+    focusedFor.current = selected;
     const vp = rf.getViewport();
     const el = document.querySelector(".board-wrap") as HTMLElement | null;
     if (!el) return;
@@ -283,7 +286,7 @@ export function Board() {
       sy = c.y * vp.zoom + vp.y;
     const off = sx > el.clientWidth - 60 || sy > el.clientHeight - 60 || sx + c.w * vp.zoom < 60 || sy + c.h * vp.zoom < 60;
     if (off) rf.setCenter(c.x + c.w / 2, c.y + c.h / 2, { zoom: Math.max(vp.zoom, 0.67), duration: 300 });
-  }, [selected]);
+  }, [selected, cards]);
 
   return (
     <div

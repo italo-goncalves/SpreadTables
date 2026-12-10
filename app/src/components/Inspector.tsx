@@ -3,7 +3,7 @@ import { reshape } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { card as getCard, cmd, useStore } from "../store";
-import type { CalcMeta, PlotMeta, TableMeta } from "../types";
+import type { CalcMeta, NoteMeta, PlotMeta, TableMeta } from "../types";
 import { I } from "./icons";
 import { basename } from "../paths";
 
@@ -414,6 +414,7 @@ function PlotInspector({ p }: { p: PlotMeta }) {
   const helloMarks = useStore((s) => s.hello?.marks);
   const marks = helloMarks ?? DEFAULT_MARKS;
   const set = (spec: Partial<PlotMeta["spec"]>) => cmd("edit_plot", { card: p.id, spec });
+  const isNum = (id: string | null) => !!id && ["int", "float"].includes(t?.columns.find((c) => c.id === id)?.kind ?? "");
   const sel = (v: string | null, on: (v: string | null) => void, none = true) => (
     <select className="input" value={v ?? ""} onChange={(e) => on(e.target.value || null)}>
       {none && <option value="">—</option>}
@@ -510,6 +511,19 @@ function PlotInspector({ p }: { p: PlotMeta }) {
             </select>
           </div>
         )}
+        {["point", "line", "area"].includes(p.spec.mark) && (
+          <div className="field">
+            <label>logarithmic axes (values ≤ 0 are left off)</label>
+            <div className="colpick">
+              <button className={p.spec.xlog ? "on" : ""} disabled={!isNum(p.spec.x)} title={isNum(p.spec.x) ? undefined : "x is not a number column"} onClick={() => set({ xlog: !p.spec.xlog })}>
+                log x
+              </button>
+              <button className={p.spec.ylog ? "on" : ""} disabled={!p.spec.y.some(isNum)} title={p.spec.y.some(isNum) ? undefined : "choose a number column for y"} onClick={() => set({ ylog: !p.spec.ylog })}>
+                log y
+              </button>
+            </div>
+          </div>
+        )}
         {p.spec.mark === "histogram" && (
           <div className="field">
             <label>bins</label>
@@ -517,6 +531,31 @@ function PlotInspector({ p }: { p: PlotMeta }) {
           </div>
         )}
         <div className="muted small">Hover a series to see the columns it comes from highlighted in the table.</div>
+      </div>
+    </>
+  );
+}
+
+function NoteInspector({ c }: { c: NoteMeta }) {
+  const [text, setText] = useState(c.text);
+  useEffect(() => setText(c.text), [c.text]);
+  const save = () => text !== c.text && cmd("edit_note", { card: c.id, text });
+  return (
+    <>
+      <div className="insp-head">
+        <h3>{c.name}</h3>
+        <div className="sub">note · Markdown</div>
+      </div>
+      <div className="insp-sec">
+        <div className="field">
+          <label>Text</label>
+          <textarea className="input note-source" value={text} spellCheck onChange={(e) => setText(e.target.value)} onBlur={save}
+            onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) save(); }} />
+        </div>
+        <div className="muted small" style={{ lineHeight: 1.6 }}>
+          Headings <code>#</code>, lists <code>*</code>, <code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, tables and links.
+          Double-click the note on the board to edit it there. Ctrl Enter saves.
+        </div>
       </div>
     </>
   );
@@ -597,6 +636,7 @@ export function Inspector() {
       {c.kind === "table" && <TableInspector t={c} />}
       {c.kind === "plot" && <PlotInspector p={c} />}
       {c.kind === "calc" && <CalcInspector c={c} />}
+      {c.kind === "note" && <NoteInspector c={c} />}
       {c.error && (
         <div className="insp-sec">
           <h4>Error</h4>
