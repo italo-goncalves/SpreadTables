@@ -310,7 +310,11 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
       .then(async (d) => {
         if (cancelled || !host.current) return;
         setErr(null);
-        setNote(d.sampled ? `sample of ${d.sampled.shown.toLocaleString()} of ${d.sampled.of.toLocaleString()} points` : null);
+        const notes = [
+          d.sampled ? `sample of ${d.sampled.shown.toLocaleString()} of ${d.sampled.of.toLocaleString()} points` : null,
+          d.fields?.log_dropped ? `${d.fields.log_dropped.toLocaleString()} values ≤ 0 left off the log axis` : null,
+        ].filter(Boolean);
+        setNote(notes.length ? notes.join(" · ") : null);
         const spec = buildSpec(d, c.spec, theme);
         view.current?.finalize();
         const r = await embed(host.current, spec as any, { actions: false, renderer: "canvas", tooltip: { theme: theme } });

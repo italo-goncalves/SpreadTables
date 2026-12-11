@@ -229,7 +229,13 @@ class Evaluator:
 
     # ---- the whole table -----------------------------------------------------------------
 
-    def run(self) -> None:
+    def run(self, cols: list[str] | None = None) -> None:
+        """Compute the formula cells of `cols` (default: every column). Formula cells of
+        other columns are read as they are, computed earlier by their own group."""
+        if cols is not None:
+            only = set(cols)
+            self.formula = {k: v for k, v in self.formula.items() if k in only}
+            self.over = {k: v for k, v in self.over.items() if k[1] in only}
         limit = sys.getrecursionlimit()
         sys.setrecursionlimit(max(limit, 20_000))
         try:
@@ -283,5 +289,7 @@ class Evaluator:
                     rows = [r for r in self.labels if (r, col) not in self.over]
                     msgs = {self.errs.get((r, col)) for r in rows}
                     f["error"] = msgs.pop() if rows and len(msgs) == 1 and None not in msgs else None
-        c.cell_errors = dict(self.errs)
-        c.calc_order = list(self.order)
+        mine = {col for col in self.formula} | {k[1] for k in self.over}
+        c.cell_errors = {k: v for k, v in c.cell_errors.items() if k[1] not in mine and k[1] in self.names}
+        c.cell_errors.update(self.errs)
+        c.calc_order = [k for k in c.calc_order if k[1] not in mine and k[1] in self.names] + list(self.order)

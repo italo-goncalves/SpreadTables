@@ -1,6 +1,7 @@
 // Number tiles and text cards (SPEC 17.5).
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { cmd, MenuItem, useStore } from "../store";
+import { I } from "./icons";
 import type { CalcMeta, NumberFormat, TextMeta, TileMeta } from "../types";
 import { deleteCard } from "../actions";
 import { Shell } from "./Cards";
@@ -62,52 +63,66 @@ export const TileNode = memo(({ data }: { data: { id: string } }) => {
 });
 
 export const TextNode = memo(({ data }: { data: { id: string } }) => {
-  const t = useStore((s) => s.board.cards.find((x) => x.id === data.id)) as TextMeta | undefined;
-  const [edit, setEdit] = useState(false);
-  const [text, setText] = useState(t?.text ?? "");
-  const ref = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => setText(t?.text ?? ""), [t?.text]);
+  const c = useStore((s) => s.board.cards.find((x) => x.id === data.id)) as TextMeta | undefined;
+  const editing = useStore((s) => s.editText === data.id);
+  const [text, setText] = useState(c?.kind === "text" ? c.text : "");
+  const html = useMemo(() => (c?.kind === "text" ? renderMarkdown(c.text) : ""), [c]);
   useEffect(() => {
-    if (edit) ref.current?.focus();
-  }, [edit]);
-  const html = useMemo(() => renderMarkdown(t?.text ?? ""), [t?.text]);
-  if (!t || t.kind !== "text") return null;
-  const save = () => {
-    setEdit(false);
-    if (text !== t.text) cmd("edit_text", { card: t.id, text });
+    if (c?.kind === "text" && !editing) setText(c.text);
+  }, [c, editing]);
+  if (!c || c.kind !== "text") return null;
+  const edit = (on: boolean) => useStore.setState({ editText: on ? c.id : null });
+  const finish = (keep: boolean) => {
+    if (keep && text !== c.text) cmd("edit_text", { card: c.id, text });
+    if (!keep) setText(c.text);
+    edit(false);
   };
   return (
     <Shell
-      c={t}
+      c={c}
       cls="text"
+      sub="text"
+      tools={
+        <button className="btn icon" title={editing ? "Done (Ctrl Enter)" : "Edit the text (or double-click it)"} onClick={() => (editing ? finish(true) : edit(true))}>
+          {editing ? <I.save /> : <I.brush />}
+        </button>
+      }
       menu={() => [
-        { label: "Edit", onClick: () => setEdit(true) },
+        { label: "Edit text", onClick: () => edit(true) },
+        { label: "Duplicate", onClick: () => cmd("duplicate_card", { card: c.id }) },
         "-",
-        { label: "Delete", danger: true, onClick: () => deleteCard(t.id) },
+        { label: "Delete card", danger: true, onClick: () => deleteCard(c.id) },
       ]}
     >
-      {edit ? (
+      {editing ? (
         <textarea
-          ref={ref}
           className="text-edit nodrag nowheel"
-          value={text}
+          autoFocus
           spellCheck
+          value={text}
+          placeholder={"# Heading\n\nWrite in Markdown: **bold**, *italic*, lists, tables, links."}
           onChange={(e) => setText(e.target.value)}
-          // clicking elsewhere keeps the text; Escape discards the changes
-          onBlur={() => document.hasFocus() && save()}
+          onBlur={() => document.hasFocus() && finish(true)}
           onKeyDown={(e) => {
             e.stopPropagation();
-            if (e.key === "Escape") {
-              setText(t.text);
-              setEdit(false);
-            }
-            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) save();
+            if (e.key === "Escape") finish(false);
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) finish(true);
           }}
-          placeholder="Notes in Markdown: # heading, **bold**, - lists, [links](https://…)"
         />
       ) : (
-        <div className="text-body nowheel" title="Double-click to edit" onDoubleClick={() => setEdit(true)}>
-          {t.text.trim() ? <div className="md" dangerouslySetInnerHTML={{ __html: html }} /> : <div className="muted small">Double-click to write notes.</div>}
+        <div
+          className="text-body nowheel"
+          onDoubleClick={() => edit(true)}
+          onClick={(e) => {
+            // links open outside the app, never inside the board's window
+            const a = (e.target as HTMLElement).closest("a");
+            if (!a) return;
+            e.preventDefault();
+            const href = a.getAttribute("href");
+            if (href && !href.startsWith("#")) window.open(href, "_blank", "noopener,noreferrer");
+          }}
+        >
+          {c.text.trim() ? <div className="md" dangerouslySetInnerHTML={{ __html: html }} /> : <div className="muted small">Double-click to write notes in Markdown.</div>}
         </div>
       )}
     </Shell>

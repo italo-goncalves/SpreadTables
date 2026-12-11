@@ -4,13 +4,43 @@
     {
       "name": "spreadtables-web",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["--prefix", "app", "run", "dev"],
+      "runtimeArgs": [
+        "--prefix",
+        "app",
+        "run",
+        "dev"
+      ],
       "port": 5183
     },
     {
       "name": "spreadtables-kernel",
       "runtimeExecutable": "bash",
-      "runtimeArgs": ["-c", "cd kernel && exec .venv/bin/python -m spreadtables_kernel --ws 8977"],
+      "runtimeArgs": [
+        "-c",
+        "cd kernel && exec .venv/bin/python -m spreadtables_kernel --ws 8977"
+      ],
+      "port": 8977
+    },
+    {
+      "name": "spreadtables-web-windows",
+      "runtimeExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+      "runtimeArgs": [
+        "--prefix",
+        "app",
+        "run",
+        "dev"
+      ],
+      "port": 5183
+    },
+    {
+      "name": "spreadtables-kernel-windows",
+      "runtimeExecutable": "kernel\\.venv\\Scripts\\python.exe",
+      "runtimeArgs": [
+        "-m",
+        "spreadtables_kernel",
+        "--ws",
+        "8977"
+      ],
       "port": 8977
     }
   ]

@@ -152,6 +152,8 @@ export interface PlotSpec {
   agg: string;
   bins: number;
   points?: string[]; // line plots: y columns drawn as points only
+  xlog?: boolean; // point, line and area plots: logarithmic axes
+  ylog?: boolean;
 }
 
 export interface PlotMeta extends CardBase {

@@ -14,7 +14,10 @@ readable pandas script.
 - `app/`: the React interface and the Tauri desktop shell (`app/src-tauri`).
 - `samples/`: MPG and Iris, and `demo.stb`, a board built from them;
   `cinética de flotação.stb`, a flotation kinetics spreadsheet converted to a board
-  (board functions for five models, parameter tables and a solver setup).
+  (board functions for five models, parameter tables and a solver setup);
+  `particle size distribution.stb`, Rosin-Rammler curves and three-curve mixtures fitted
+  to five laser granulometer samples (a Markdown note, calc tables holding parameters
+  and fit errors, cell references, solver setups split by sample, log-axis plots).
 
 ## Install
 

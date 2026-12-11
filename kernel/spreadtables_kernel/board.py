@@ -31,6 +31,8 @@ class CommandError(Exception):
 DEFAULT_TABLE_SIZE = (560, 380)
 DEFAULT_PLOT_SIZE = (520, 380)
 DEFAULT_CALC_SIZE = (360, 240)
+DEFAULT_TEXT_SIZE = (420, 300)
+MAX_TEXT_CHARS = 200_000
 
 _FUNC_NAME_RE = re.compile(r"^[^\W\d]\w*$", re.UNICODE)
 BLANK_DTYPES = {"text": "str", "float": "float64", "int": "Int64", "bool": "boolean", "date": "datetime64[ns]"}
@@ -538,18 +540,87 @@ class Board:
 
     def nodes_of(self, c: Card) -> list[tuple]:
         if isinstance(c, TableCard) and c.calc:
-            # a calc table checks loops between its own cells as it computes them
-            return [("b", c.id), ("ct", c.id), ("card", c.id)]
+            # one node per group of formula columns (a calc table checks loops between its
+            # own cells as it computes them)
+            return [("b", c.id)] + [("ct", c.id, g[0]) for g in self.calc_groups(c)] + [("card", c.id)]
         if isinstance(c, TableCard):
             return [("b", c.id)] + [("f", c.id, f["col"]) for f in c.formulas] + [("card", c.id)]
         if isinstance(c, CalcCard):
             return [("v", c.id, v["id"]) for v in c.values] + [("card", c.id)]
         return [("card", c.id)]
 
+    def calc_groups(self, c: "TableCard") -> list[list[str]]:
+        """A calc table's formula columns (a column formula or any cell of its own), grouped
+        so that columns which use each other, directly or not, share a group; groups come in
+        the order they can be computed. Each group starts with its first column in table
+        order, which names its node ("ct", card, column id)."""
+        # formula columns come from the formulas themselves: a column just added is not
+        # among the table's columns until its base is computed again
+        order = list(dict.fromkeys(c.cols.ids() + [f["col"] for f in c.formulas]
+                                   + [o["col"] for o in c.overrides()]))
+        fcols = [i for i in order if c.is_formula(i) or any(o["col"] == i for o in c.overrides())]
+        if not fcols:
+            return []
+        fset = set(fcols)
+        uses: dict[str, set[str]] = {}
+        for col in fcols:
+            u: set[str] = set()
+            for ast in self._calc_group_asts(c, [col]):
+                own, tcols, _ = F.reference_details(ast)
+                u |= own | {x for card, x in tcols if card == c.id}
+            uses[col] = u & fset
+        # Tarjan's strongly connected components: each comes out after those it uses
+        index: dict[str, int] = {}
+        low: dict[str, int] = {}
+        stack: list[str] = []
+        on: set[str] = set()
+        out: list[list[str]] = []
+
+        def strong(v: str) -> None:
+            index[v] = low[v] = len(index)
+            stack.append(v)
+            on.add(v)
+            for w in sorted(uses[v], key=order.index):
+                if w not in index:
+                    strong(w)
+                    low[v] = min(low[v], low[w])
+                elif w in on:
+                    low[v] = min(low[v], index[w])
+            if low[v] == index[v]:
+                comp = []
+                while True:
+                    w = stack.pop()
+                    on.discard(w)
+                    comp.append(w)
+                    if w == v:
+                        break
+                out.append(sorted(comp, key=order.index))
+
+        for v in fcols:
+            if v not in index:
+                strong(v)
+        return out
+
+    def _calc_group(self, c: "TableCard", first: str) -> list[str]:
+        return next((g for g in self.calc_groups(c) if g[0] == first), [])
+
+    @staticmethod
+    def _calc_group_asts(c: "TableCard", cols: list[str]) -> list[dict]:
+        cs = set(cols)
+        return ([f.get("ast") for f in c.formulas if f["col"] in cs]
+                + [o.get("ast") for o in c.overrides() if o["col"] in cs and o.get("ast")])
+
     def _col_node(self, cid: str, colid: str) -> tuple:
         c = self.cards.get(cid)
         if isinstance(c, TableCard) and c.calc:
-            return ("ct", cid)
+            # a column of typed values only is final once the table's base is computed, and
+            # each group of formula columns is its own node: using one column does not wait
+            # for the rest of the table, so the table's other formulas may in turn use what
+            # is computed from it (fitted parameters and the fit's error in one table)
+            for g in self.calc_groups(c):
+                if colid in g:
+                    return ("ct", cid, g[0])
+            return ("b", cid)
         if isinstance(c, TableCard) and c.is_formula(colid):
             return ("f", cid, colid)
         return ("b", cid)
@@ -584,8 +655,9 @@ class Board:
             return set()
         if kind == "ct":
             d = {("b", cid)}
-            for ast in [f.get("ast") for f in c.formulas] + [o.get("ast") for o in c.overrides()]:
-                d |= {x for x in self._ast_deps(ast, None) if x[1] != cid}
+            for ast in self._calc_group_asts(c, self._calc_group(c, n[2])):
+                d |= self._ast_deps(ast, cid)
+            d.discard(n)
             return d
         if kind == "f":
             f = next((f for f in c.formulas if f["col"] == n[2]), None)
@@ -709,7 +781,7 @@ class Board:
                 self._compute_value(c, n[2])
             elif kind == "ct":
                 if c.df is not None:
-                    CT.Evaluator(self, c).run()
+                    CT.Evaluator(self, c).run(self._calc_group(c, n[2]))
         except (CommandError, R.RecipeError, E.EditError, F.FormulaError) as e:
             if kind == "b":
                 c.error, c.df = getattr(e, "message", None) or str(e), None
@@ -2933,10 +3005,11 @@ class Board:
     def cmd_new_text_card(self, text: str = "", name: str = "", x=None, y=None) -> dict:
         cid = self.new_id()
         name = N.unique(N.validate(name, what="card name") if name else "notes", self.board_names())
+        w, h = DEFAULT_TEXT_SIZE
         if x is None or y is None:
-            x, y = self._place(None, 360, 220)
-        t = TextCard(cid, name, x=x, y=y, w=360, h=220)
-        t.text = text
+            x, y = self._place(None, w, h)
+        t = TextCard(cid, name, x=x, y=y, w=w, h=h)
+        t.text = self._card_text(text)
         self.touch(cid)
         self.cards[cid] = t
         return {"card": cid}
@@ -2945,9 +3018,19 @@ class Board:
         t = self.card(card)
         if not isinstance(t, TextCard):
             raise CommandError("That is not a text card.")
-        self.touch(card)
-        t.text = str(text)
+        text = self._card_text(text)
+        if text != t.text:
+            self.touch(card)
+            t.text = text
+            t.version += 1
         return {}
+
+    @staticmethod
+    def _card_text(text) -> str:
+        text = "" if text is None else str(text)
+        if len(text) > MAX_TEXT_CHARS:
+            raise CommandError(f"A text card holds at most {MAX_TEXT_CHARS:,} characters.")
+        return text
 
     # -- plots
 

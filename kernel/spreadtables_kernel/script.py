@@ -22,7 +22,7 @@ def _block_literal(values: list[list], ncols: int) -> str:
     return "[" + ", ".join("[" + ", ".join(E._lit(x) for x in r) + "]" for r in values) + "]"
 
 
-def _calc_lines(board: Board, c: TableCard, pyn: dict) -> list[str]:
+def _calc_lines(board: Board, c: TableCard, pyn: dict, group: list[str] | None = None) -> list[str]:
     """A calc table's formulas: each formula column as one vectorised line, then each cell
     with its own formula or value as one line, in an order where every cell comes after
     what it uses. When the cells and columns depend on each other in a circle (allowed on
@@ -31,8 +31,10 @@ def _calc_lines(board: Board, c: TableCard, pyn: dict) -> list[str]:
     var = pyn[c.id]
     namer = board.namer(c, pyn)
     names = dict(c.cols.pairs)
-    fcols = {f["col"]: f for f in c.formulas}
-    overs = {(o["row"], o["col"]): o for o in c.overrides() if o["col"] in names and o["row"] in c.df.index}
+    mine = set(group) if group is not None else set(names)
+    fcols = {f["col"]: f for f in c.formulas if f["col"] in mine}
+    overs = {(o["row"], o["col"]): o for o in c.overrides()
+             if o["col"] in names and o["col"] in mine and o["row"] in c.df.index}
     labels = list(c.df.index)
     rn = names[c.calc["rownames"]]
     keys = {lab: v for lab, v in zip(labels, c.df[rn].tolist()) if not is_missing(v)}
@@ -162,7 +164,7 @@ def _calc_lines(board: Board, c: TableCard, pyn: dict) -> list[str]:
         lines.append(f"{var}[{names[col]!r}] = None")
     done = set()
     for r, col in c.calc_order:
-        if (r, col) in done or col not in names or r not in c.df.index:
+        if (r, col) in done or col not in names or col not in mine or r not in c.df.index:
             continue
         done.add((r, col))
         o = overs.get((r, col))
@@ -225,7 +227,7 @@ def _node_lines(board: Board, node: tuple, pyn: dict, ctx: dict) -> list[str]:
         body.append(f"# {c.name}[{f['name']}] {f.get('text', '')}")
         body.append(f"{pyn[cid]}[{f['name']!r}] = {code}")
     elif kind == "ct" and isinstance(c, TableCard):
-        body.extend(_calc_lines(board, c, pyn))
+        body.extend(_calc_lines(board, c, pyn, board._calc_group(c, node[2])))
     elif kind == "v" and isinstance(c, CalcCard):
         v = c.value(node[2])
         if v.get("error") or not v.get("ast"):

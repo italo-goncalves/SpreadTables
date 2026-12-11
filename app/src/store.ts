@@ -72,6 +72,7 @@ interface Store {
   running: Record<string, boolean>; // Simulations running now
   selection: Selection | null;
   paletteOpen: boolean;
+  editText: string | null; // a text card open for editing on the board
   theme: "dark" | "light";
   showStats: Record<string, boolean>;
   lastMs: number | null;
@@ -101,6 +102,7 @@ export const useStore = create<Store>((set) => ({
   running: {},
   selection: null,
   paletteOpen: false,
+  editText: null,
   theme: savedTheme,
   showStats: {},
   lastMs: null,

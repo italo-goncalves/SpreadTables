@@ -137,9 +137,10 @@ export function buildSpec(d: any, spec: PlotSpec, theme: string) {
   }
   const mark = d.mark === "point" ? { type: "point", filled: true, opacity: 0.65, size: 28 } : d.mark === "box" ? { type: "boxplot", extent: 1.5 } : { type: d.mark, ...(d.mark === "line" ? { point: false, strokeWidth: 2 } : {}), ...(d.mark === "bar" ? { cornerRadiusTopLeft: 2, cornerRadiusTopRight: 2 } : {}), ...(d.mark === "area" ? { opacity: 0.6 } : {}) };
   const xType = d.mark === "bar" || d.mark === "box" ? (f.x.kind === "date" ? "temporal" : "nominal") : typeOf(f.x.kind);
+  const logScale = { type: "log", zero: false };
   const enc: any = {
-    x: { field: "x", type: xType, title: f.x.title, axis: { labelOverlap: true } },
-    y: f.y ? { field: "y", type: "quantitative", title: f.y.title } : undefined,
+    x: { field: "x", type: xType, title: f.x.title, axis: { labelOverlap: true }, ...(f.x.log && xType === "quantitative" ? { scale: logScale } : {}) },
+    y: f.y ? { field: "y", type: "quantitative", title: f.y.title, ...(f.y.log ? { scale: logScale } : {}) } : undefined,
     tooltip: d.mark === "box" ? undefined : tooltip(f.size ? [{ field: "size", title: f.size.title }] : []),
   };
   if (d.mark === "bar" && d.series?.length > 1) enc.xOffset = { field: "series" };

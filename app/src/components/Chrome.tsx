@@ -117,6 +117,9 @@ export function TopBar() {
       <button className="btn" onClick={() => newCalc()} title="New calc card">
         <I.calc /> Calc
       </button>
+      <button className="btn" onClick={() => newTextCard()} title="New text card: notes in Markdown, for explanations and instructions">
+        <I.note /> Text
+      </button>
       <button className="btn" onClick={() => openFunctions()} title="Board functions: your own formulas with typed variables">
         <I.fx /> Functions
       </button>
@@ -301,7 +304,7 @@ function paletteItems(): PaletteItem[] {
     { group: "File", label: "Export all tables to XLSX…", run: () => exportTables(tables().map((t) => t.id)) },
     { group: "Board", label: "New blank table…", run: () => newTable() },
     { group: "Board", label: "New calc table…", run: () => newCalcTable() },
-    { group: "Board", label: "New text card (notes)", run: () => newTextCard() },
+    { group: "Board", label: "New text card (Markdown notes)", run: () => newTextCard() },
     { group: "Board", label: "New Sample table (random draws)…", run: () => useStore.setState({ dialog: { kind: "sample" } }) },
     { group: "Board", label: "New Simulation…", run: () => useStore.setState({ dialog: { kind: "simulation" } }) },
     { group: "Board", label: "Board functions…", run: () => openFunctions() },
