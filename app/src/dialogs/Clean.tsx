@@ -1,6 +1,7 @@
 // Cleaning a column (SPEC 17.3): tidy text, Similar values, regroup, split, merge. Nothing
 // changes in place: the result is a new column of this table or a step of a Cleaned table.
 import { useEffect, useMemo, useState } from "react";
+import { NumberField } from "../components/NumberField";
 import { kernel } from "../kernel/client";
 import { cmd, useStore } from "../store";
 import type { TableMeta } from "../types";
@@ -250,9 +251,9 @@ function Regroup({ t, col, dest, picker }: TabProps) {
           <div className="grid2">
             <div className="field">
               <label>{mode === "top" ? "How many to keep" : mode === "share" ? "Minimum share (%)" : "Minimum rows"}</label>
-              {mode === "top" && <input className="input num" type="number" min={1} value={k} onChange={(e) => setK(Math.max(1, Math.floor(+e.target.value || 1)))} />}
-              {mode === "share" && <input className="input num" type="number" min={0.1} max={99} step={0.5} value={share} onChange={(e) => setShare(Math.max(0.1, +e.target.value || 1))} />}
-              {mode === "min" && <input className="input num" type="number" min={2} value={n} onChange={(e) => setN(Math.max(2, Math.floor(+e.target.value || 2)))} />}
+              {mode === "top" && <NumberField value={k} min={1} integer onChange={setK} />}
+              {mode === "share" && <NumberField value={share} min={0.1} max={99} step={0.5} unit="%" onChange={setShare} />}
+              {mode === "min" && <NumberField value={n} min={2} integer unit="rows" onChange={setN} />}
             </div>
             <div className="field">
               <label>The others become</label>
@@ -315,7 +316,7 @@ function Split({ t, col, dest, picker }: TabProps) {
         </div>
         <div className="field">
           <label>Parts</label>
-          <input className="input num" type="number" min={2} max={20} value={parts} onChange={(e) => setParts(Math.max(2, Math.min(20, Math.floor(+e.target.value || 2))))} />
+          <NumberField value={parts} min={2} max={20} integer onChange={setParts} />
         </div>
       </div>
       <div className="small">

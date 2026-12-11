@@ -65,7 +65,7 @@ input, textarea, select, button { font: inherit; color: inherit; }
 
 /* ---- shell layout ---- */
 .app { display: grid; grid-template-rows: 44px 32px 1fr 26px; grid-template-columns: 1fr auto; height: 100%; }
-.topbar { grid-column: 1 / 3; display: flex; align-items: center; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--st-line); background: var(--st-surface); }
+.topbar { grid-column: 1 / 3; container: topbar / inline-size; display: flex; align-items: center; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--st-line); background: var(--st-surface); }
 .board-wrap { position: relative; min-width: 0; }
 .inspector { position: relative; display: flex; flex-direction: column; min-width: 260px; max-width: 60vw; border-left: 1px solid var(--st-line); background: var(--st-surface); }
 .insp-body { flex: 1; min-height: 0; overflow: auto; }
@@ -81,7 +81,7 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .wordmark img { width: 22px; height: 22px; }
 .wordmark .a { color: var(--st-orange); }
 .wordmark .b { color: var(--st-green); }
-.filename { color: var(--st-muted); font-size: 12px; margin-right: 8px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filename { color: var(--st-muted); font-size: 12px; margin-right: 8px; flex-shrink: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filename .dot { color: var(--st-orange); }
 .spacer { flex: 1; }
 .sep { width: 1px; height: 20px; background: var(--st-line); margin: 0 6px; }
@@ -133,7 +133,7 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .card-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 20px; }
 .card-title input { width: 100%; background: var(--st-surface-2); border: 1px solid var(--st-green); border-radius: 4px; padding: 1px 4px; outline: none; }
 .card-sub { color: var(--st-muted); font-size: 11.5px; white-space: nowrap; }
-.chip { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 10px; font-size: 11px; white-space: nowrap; cursor: pointer; border: none; }
+.chip { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 7px; border-radius: 10px; font-size: 11px; white-space: nowrap; cursor: pointer; border: none; }
 .chip.flow { background: var(--st-orange-chip); color: var(--st-orange); }
 .chip.data { background: var(--st-green-chip); color: var(--st-green); }
 .chip.muted { background: var(--st-surface-2); color: var(--st-muted); }
@@ -176,7 +176,7 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .insp-head .sub { color: var(--st-muted); font-size: 12px; margin-top: 2px; }
 .insp-sec { padding: 12px 14px; border-bottom: 1px solid var(--st-line); }
 .insp-sec h4 { margin: 0 0 8px; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase; color: var(--st-muted); display: flex; align-items: center; gap: 6px; }
-.insp-sec h4 .btn { margin-left: auto; height: 22px; font-size: 11.5px; text-transform: none; letter-spacing: 0; }
+.insp-sec h4 .btn { margin-left: auto; height: 24px; font-size: 11.5px; text-transform: none; letter-spacing: 0; }
 .kv { display: grid; grid-template-columns: 96px 1fr; gap: 4px 8px; font-size: 12.5px; }
 .kv .k { color: var(--st-muted); }
 .kv .v { overflow: hidden; text-overflow: ellipsis; }
@@ -255,7 +255,7 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .dialog-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--st-line); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .colpick { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; background: var(--st-surface-2); border: 1px solid var(--st-line); border-radius: 6px; min-height: 34px; max-height: 140px; overflow: auto; }
-.colpick button { height: 22px; padding: 0 8px; border-radius: 11px; border: 1px solid var(--st-line-strong); background: transparent; cursor: pointer; font-size: 12px; }
+.colpick button { min-height: 24px; padding: 0 8px; border-radius: 11px; border: 1px solid var(--st-line-strong); background: transparent; cursor: pointer; font-size: 12px; }
 .colpick button.on { background: var(--st-green-chip); color: var(--st-green); border-color: var(--st-green); }
 .preview-table { border-collapse: collapse; font-size: 12px; width: 100%; }
 .preview-table th, .preview-table td { border-bottom: 1px solid var(--st-line); padding: 3px 8px; text-align: left; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
@@ -444,10 +444,11 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .find-bar .btn.toggle { height: 24px; padding: 0 7px; font-size: 11px; }
 .find-bar .btn.toggle.on { background: var(--st-orange-chip); color: var(--st-orange); }
 .notice.err { background: rgba(255, 107, 107, 0.14); }
-.toast-action { margin-left: 10px; height: 22px; }
+.toast-action { margin-left: 10px; height: 24px; }
 
-/* a narrow window: the toolbar's text buttons keep only their icons (their titles still explain them) */
-@media (max-width: 1180px) {
+/* a narrow toolbar (a small window, or a large interface size): the text buttons keep only their icons
+   (their titles still explain them). Measured on the toolbar itself, so the interface size counts. */
+@container topbar (max-width: 1230px) {
   .topbar .btn:not(.icon) { font-size: 0; gap: 0; padding: 0 7px; }
   .topbar .btn:not(.icon) .kbd { display: none; }
 }
@@ -536,3 +537,25 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .corr-grid .input { width: 70px; height: 24px; }
 .sim-input { display: grid; grid-template-columns: 130px 1fr 1fr auto 1fr 28px; gap: 6px; align-items: center; margin-bottom: 6px; }
 .sim-input .input { min-width: 0; }
+
+/* ---- keyboard focus, number fields, field errors ---- */
+/* one visible ring for every control reached from the keyboard; pointer clicks don't show it */
+:where(button, a, [role="tab"], [role="menuitem"], summary, input[type="checkbox"], input[type="radio"], input[type="range"], .dialog):focus-visible { outline: 2px solid var(--st-green); outline-offset: 1px; }
+.menu button:focus-visible { outline-offset: -2px; background: var(--st-surface-2); }
+.dialog:focus-visible { outline: none; }
+.input[aria-invalid="true"], .input[aria-invalid="true"]:focus { border-color: var(--st-danger); }
+.field-error { color: var(--st-danger); font-size: 11.5px; }
+.num-field { position: relative; display: block; }
+.num-field .input { padding-right: 3.2em; }
+.num-unit { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); color: var(--st-muted); font-size: 11.5px; pointer-events: none; }
+.btn.danger { border-color: color-mix(in srgb, var(--st-danger) 45%, transparent); }
+
+/* ---- toasts and the kernel status ---- */
+.toast { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; }
+.toast .toast-text { flex: 1 1 0; min-width: 12em; overflow-wrap: anywhere; }
+.toast details { flex-basis: 100%; }
+.toast-close { margin-left: 6px; width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 4px; background: transparent; color: var(--st-muted); cursor: pointer; flex: none; }
+.toast-close:hover { background: var(--st-surface-2); color: var(--st-text); }
+.status-action { border: 1px solid var(--st-line-strong); border-radius: 4px; background: none; color: var(--st-text); font: inherit; padding: 0 6px; margin-left: 8px; min-height: 20px; cursor: pointer; }
+.status-action:hover { background: var(--st-surface-2); }
+

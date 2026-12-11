@@ -1,5 +1,6 @@
 // Dialogs for blank tables, board functions and the solver.
 import { useEffect, useMemo, useState } from "react";
+import { NumberField } from "../components/NumberField";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { cmd, toast, useStore } from "../store";
@@ -89,11 +90,11 @@ export function NewTableDialog({ calc = false }: { calc?: boolean }) {
       <div className="grid2">
         <div className="field">
           <label>Name</label>
-          <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && valid && go()} />
+          <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (valid) go(); } }} />
         </div>
         <div className="field">
           <label>Rows</label>
-          <input className="input num" type="number" min={0} max={1000000} value={rows} onChange={(e) => setRows(Math.max(0, Math.floor(Number(e.target.value) || 0)))} />
+          <NumberField value={rows} min={0} max={1000000} integer unit="rows" onChange={setRows} />
         </div>
       </div>
       <div className="field">
@@ -175,7 +176,7 @@ export function CopyCalcDialog({ card }: { card: string }) {
       <div className="grid2">
         <div className="field">
           <label>Name</label>
-          <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !tooBig && go()} />
+          <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (!tooBig) go(); } }} />
         </div>
         <div className="field">
           <label>Row names from</label>

@@ -35,6 +35,8 @@ export interface Toast {
   id: number;
   kind: "error" | "info" | "ok";
   text: string;
+  /** Milliseconds on screen (paused while the pointer or focus is on it); null until dismissed. */
+  ttl: number | null;
   detail?: string;
   action?: { label: string; run: () => void };
 }
@@ -113,10 +115,9 @@ export const S = () => useStore.getState();
 
 let toastId = 1;
 export function toast(kind: Toast["kind"], text: string, detail?: string, action?: Toast["action"]) {
-  const t = { id: toastId++, kind, text, detail, action };
+  // errors stay until dismissed: they say what to do next. A toast with an action stays long enough to use it.
+  const t = { id: toastId++, kind, text, detail, action, ttl: kind === "error" ? null : action ? 8000 : 4000 };
   useStore.setState((s) => ({ toasts: [...s.toasts.slice(-3), t] }));
-  // a toast with an action stays long enough to use it
-  setTimeout(() => dismissToast(t.id), kind === "error" ? 7000 : action ? 6000 : 3500);
 }
 
 export function dismissToast(id: number) {

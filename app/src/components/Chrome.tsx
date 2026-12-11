@@ -1,5 +1,5 @@
 import { useViewport } from "@xyflow/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   countDuplicates,
   exportTables,
@@ -26,8 +26,9 @@ import {
 } from "../actions";
 import { isTauri } from "../kernel/client";
 import { stepUiScale, usePrefs } from "../prefs";
-import { card as getCard, cmd, dismissToast, redo, S, setTheme, tables, toggleStats, undo, useBusy, useStore } from "../store";
+import { card as getCard, cmd, dismissToast, redo, reportError, S, setTheme, tables, toggleStats, undo, useBusy, useStore } from "../store";
 import type { TableMeta } from "../types";
+import type { Toast } from "../store";
 import { openFind } from "./FindBar";
 import { openFunctionHelp } from "../formula/FunctionHelp";
 import { I } from "./icons";
@@ -169,14 +170,23 @@ export function StatusBar() {
     <footer className="statusbar">
       <span>
         <span className={`status-dot ${ks}${anyBusy && ks === "ready" ? " busy" : ""}`} title={anyBusy ? "Computing…" : undefined} />
-        {ks === "ready" ? "kernel ready" : ks === "connecting" ? "starting kernel…" : "kernel stopped"}
+        {ks === "ready" ? "kernel ready" : ks === "connecting" ? "starting kernel…" : isTauri ? "kernel stopped" : "kernel stopped, reconnecting…"}
+        {ks === "lost" && isTauri && (
+          <button className="status-action" title="Start the Python kernel again. Changes not saved to a board file are lost." onClick={() => restartKernel().catch(reportError)}>
+            Restart kernel
+          </button>
+        )}
       </span>
       {c?.kind === "table" && (
         <span>
           {c.name}: {c.nview.toLocaleString()} {c.nview !== c.nrows ? `of ${c.nrows.toLocaleString()} ` : ""}rows
         </span>
       )}
-      {progress && <span style={{ color: "var(--st-orange)" }}>{progress}</span>}
+      {progress && (
+        <span role="status" style={{ color: "var(--st-orange)" }}>
+          {progress}
+        </span>
+      )}
       <div className="right">
         {sel && sel.count > 1 && (
           <>
@@ -201,6 +211,8 @@ export function MenuLayer() {
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
     if (!m) return;
+    // the menu takes focus so arrow keys work; focus goes back where it was when it closes
+    const opener = document.activeElement as HTMLElement | null;
     const close = () => useStore.setState({ menu: null });
     // in the capture phase: the board's pan and drag handlers stop pointer events from bubbling
     const outside = (e: Event) => !ref.current?.contains(e.target as Node) && close();
@@ -217,6 +229,8 @@ export function MenuLayer() {
       window.removeEventListener("wheel", outside, true);
       window.removeEventListener("keydown", k);
       window.removeEventListener("blur", close);
+      // only when focus went down with the menu: a click elsewhere keeps its own focus
+      if (opener?.isConnected && (!document.activeElement || document.activeElement === document.body)) opener.focus({ preventScroll: true });
     };
   }, [m]);
   useEffect(() => {
@@ -224,15 +238,33 @@ export function MenuLayer() {
     const r = ref.current.getBoundingClientRect();
     setPos({ x: Math.max(8, Math.min(m.x, window.innerWidth - r.width - 8)), y: Math.max(8, Math.min(m.y, window.innerHeight - r.height - 8)) });
   }, [m]);
+  // after it is placed: a hidden menu cannot take focus
+  useEffect(() => {
+    if (pos) ref.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+  }, [pos]);
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    const go = (n: number) => {
+      e.preventDefault();
+      items[(n + items.length) % items.length]?.focus();
+    };
+    if (e.key === "ArrowDown") go(i + 1);
+    else if (e.key === "ArrowUp") go(i < 0 ? items.length - 1 : i - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(items.length - 1);
+    else if (e.key === "Tab") e.preventDefault();
+  };
   if (!m) return null;
   return (
-    <div className="menu" ref={ref} style={{ left: pos?.x ?? m.x, top: pos?.y ?? m.y, visibility: pos ? "visible" : "hidden" }} onMouseDown={(e) => e.stopPropagation()}>
+    <div className="menu" role="menu" ref={ref} style={{ left: pos?.x ?? m.x, top: pos?.y ?? m.y, visibility: pos ? "visible" : "hidden" }} onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKeyDown}>
       {m.items.map((it, i) =>
         it === "-" ? (
-          <hr key={i} />
+          <hr key={i} role="separator" />
         ) : (
           <button
             key={i}
+            role="menuitem"
             disabled={it.disabled}
             className={it.danger ? "danger" : ""}
             onClick={() => {
@@ -254,27 +286,56 @@ export function Toasts() {
   return (
     <div className="toasts">
       {toasts.map((t) => (
-        <div key={t.id} className={`toast ${t.kind}`}>
-          {t.text}
-          {t.action && (
-            <button
-              className="btn toast-action"
-              onClick={() => {
-                dismissToast(t.id);
-                t.action!.run();
-              }}
-            >
-              {t.action.label}
-            </button>
-          )}
-          {t.detail && (
-            <details>
-              <summary>details</summary>
-              {t.detail}
-            </details>
-          )}
-        </div>
+        <ToastItem key={t.id} t={t} />
       ))}
+    </div>
+  );
+}
+
+function ToastItem({ t }: { t: Toast }) {
+  const [held, setHeld] = useState(0);
+  // the timer counts only while nobody is reading or using the toast
+  const left = useRef(t.ttl);
+  useEffect(() => {
+    if (left.current === null || held > 0) return;
+    const start = Date.now();
+    const id = setTimeout(() => dismissToast(t.id), left.current);
+    return () => {
+      clearTimeout(id);
+      if (left.current !== null) left.current = Math.max(1500, left.current - (Date.now() - start));
+    };
+  }, [held, t.id]);
+  const hold = (d: number) => () => setHeld((h) => Math.max(0, h + d));
+  return (
+    <div
+      className={`toast ${t.kind}`}
+      role={t.kind === "error" ? "alert" : "status"}
+      onMouseEnter={hold(1)}
+      onMouseLeave={hold(-1)}
+      onFocus={hold(1)}
+      onBlur={hold(-1)}
+    >
+      <span className="toast-text">{t.text}</span>
+      {t.action && (
+        <button
+          className="btn toast-action"
+          onClick={() => {
+            dismissToast(t.id);
+            t.action!.run();
+          }}
+        >
+          {t.action.label}
+        </button>
+      )}
+      <button className="toast-close" title="Dismiss" aria-label="Dismiss" onClick={() => dismissToast(t.id)}>
+        <I.close />
+      </button>
+      {t.detail && (
+        <details>
+          <summary>details</summary>
+          {t.detail}
+        </details>
+      )}
     </div>
   );
 }

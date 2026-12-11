@@ -345,7 +345,7 @@ export function Board() {
             <I.target />
           </ControlButton>
         </Controls>
-        {minimap && <MiniMap
+        {minimap && cards.length > 0 && <MiniMap
           pannable
           position="bottom-right"
           nodeColor={(n) => (n.type === "table" ? (cards.find((c) => c.id === n.id) as any)?.derived ? "var(--st-orange)" : "var(--st-green)" : n.type === "plot" ? "var(--st-orange)" : "var(--st-muted)")}
