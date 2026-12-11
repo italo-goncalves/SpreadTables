@@ -2,7 +2,7 @@
 
 Releases are tags on `main`; installers are attached to each GitHub release.
 
-## v0.1.4 (2026-12-11)
+## v0.2.0 (2026-12-11)
 
 ### Added
 - **Number formats and validation:** a format bar for selected columns (decimals, percent,
