@@ -1,4 +1,5 @@
 import { Fragment, ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { NumberField } from "./NumberField";
 import { reloadTable, reshape } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
@@ -596,7 +597,7 @@ function TableInspector({ t }: { t: TableMeta }) {
               {r.kind === "topn" && ` ${r.bottom ? "bottom" : "top"} ${r.n}`}
               {r.kind === "formula" && <span className="mono"> {r.text}</span>}
             </span>
-            <button className="btn icon" style={{ marginLeft: "auto" }} onClick={() => cmd("remove_conditional_format", { card: t.id, rule: r.id })}>
+            <button className="btn icon" style={{ marginLeft: "auto" }} title="Remove this format (Ctrl Z brings it back)" aria-label="Remove format" onClick={() => cmd("remove_conditional_format", { card: t.id, rule: r.id })}>
               <I.close />
             </button>
           </div>
@@ -768,7 +769,7 @@ function PlotInspector({ p }: { p: PlotMeta }) {
         {p.spec.mark === "histogram" && (
           <div className="field">
             <label>bins</label>
-            <input className="input" type="number" min={2} max={200} value={p.spec.bins} onChange={(e) => set({ bins: Number(e.target.value) })} />
+            <NumberField value={p.spec.bins} min={2} max={200} integer onChange={(v) => set({ bins: v })} />
           </div>
         )}
         <div className="muted small">Hover a series to see the columns it comes from highlighted in the table.</div>
@@ -927,6 +928,8 @@ export function Inspector() {
             <span>Save the board</span>
             <span className="k">Ctrl D</span>
             <span>Fill down</span>
+            <span className="k">Shift click</span>
+            <span>Pick several cards to move together</span>
             <span className="k">Shift F</span>
             <span>Fit the board</span>
             <span className="k">Ctrl scroll</span>

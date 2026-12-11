@@ -1,5 +1,6 @@
 // Simulations (SPEC 17.7): run part of the board once per row of a Driver table.
 import { useState } from "react";
+import { NumberField } from "../components/NumberField";
 import { cmd, useStore } from "../store";
 import type { CalcMeta, SimInput, TableMeta } from "../types";
 import { I } from "../components/icons";
@@ -20,7 +21,7 @@ export async function runSimulation(id: string) {
 }
 
 export function stopRuns() {
-  kernel.call("stop", {}).catch(() => {});
+  kernel.stop();
 }
 
 export function SimulationDialog({ card, driver: first }: { card?: string; driver?: string }) {
@@ -130,10 +131,10 @@ export function SimulationDialog({ card, driver: first }: { card?: string; drive
                     </select>
                   )}
                   {(s.mode === "block" || (!s.mode && s.block)) && (
-                    <input className="input num" type="number" min={1} value={s.block ?? 10} title="Rows per run" onChange={(e) => set(i, { block: Math.max(1, Math.floor(+e.target.value || 1)) })} />
+                    <NumberField value={s.block ?? 10} min={1} integer unit="rows" title="Rows per run" onChange={(v) => set(i, { block: v })} />
                   )}
                   <span className="muted small">seed</span>
-                  <input className="input num" type="number" value={s.seed ?? 1} onChange={(e) => set(i, { seed: Math.floor(+e.target.value || 1) })} />
+                  <NumberField value={s.seed ?? 1} integer aria-label="Seed" onChange={(v) => set(i, { seed: v })} />
                 </>
               )}
               <button className="btn icon" title="Remove" onClick={() => setSets(sets.filter((_, j) => j !== i))}>

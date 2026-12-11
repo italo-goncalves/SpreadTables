@@ -1,9 +1,11 @@
-import { ReactNode, useEffect, useMemo, useState } from "react";
+import { KeyboardEvent as ReactKeyboardEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { NumberField } from "../components/NumberField";
+import { parseNumber } from "../numbers";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { usePrefs } from "../prefs";
 import { UI_SCALES } from "../zoom";
-import { call, card as getCard, cmd, reportError, setTheme, tables, toast, useStore } from "../store";
+import { call, card as getCard, cmd, reportError, setTheme, tables, toast, trackJob, useStore } from "../store";
 import type { FilterSpec, TableMeta } from "../types";
 import { I } from "../components/icons";
 import { saveScript } from "../actions";
@@ -17,20 +19,75 @@ import { basename } from "../paths";
 import { CopyCalcDialog, FunctionsDialog, NewTableDialog, SolverDialog, ValidationDialog } from "./Tools";
 import { forget, keepCol, keepCols, recall, remember, useRemembered } from "../remember";
 
+const FOCUSABLE = 'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
+let dialogSeq = 0;
+
+/**
+ * The shell every dialog shares. It takes focus when it opens, keeps Tab inside, gives focus back to
+ * the control that opened it, closes on Esc, and confirms with Enter by pressing the footer's
+ * primary button (not in a text area or on a button, where Enter already means something).
+ */
 export function Dialog({ title, children, foot, wide, onClose }: { title: ReactNode; children: ReactNode; foot?: ReactNode; wide?: boolean; onClose?: () => void }) {
   const close = onClose ?? (() => useStore.setState({ dialog: null }));
+  const box = useRef<HTMLDivElement>(null);
+  const downOnScrim = useRef(false);
+  const titleId = useMemo(() => `dlg-title-${++dialogSeq}`, []);
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && close();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
+    const opener = document.activeElement as HTMLElement | null;
+    const el = box.current;
+    // a field that asked for autoFocus already has it; otherwise the first field of the body, or the dialog itself
+    if (el && !el.contains(document.activeElement)) {
+      const first = el.querySelector<HTMLElement>(`.dialog-body :is(${FOCUSABLE})`);
+      (first ?? el).focus({ preventScroll: true });
+    }
+    return () => {
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
   }, []);
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    // keys typed in a dialog never reach the board's shortcuts
+    e.stopPropagation();
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Escape" && !e.defaultPrevented) {
+      e.preventDefault();
+      close();
+    } else if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.defaultPrevented) {
+      const t = e.target as HTMLElement;
+      if (t.tagName === "TEXTAREA" || t.tagName === "BUTTON" || t.tagName === "A" || t.tagName === "SELECT") return;
+      const primary = box.current?.querySelector<HTMLButtonElement>(".dialog-foot .btn.primary");
+      if (primary && !primary.disabled) {
+        e.preventDefault();
+        primary.click();
+      }
+    } else if (e.key === "Tab" && box.current) {
+      const items = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.offsetParent !== null);
+      if (!items.length) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === box.current)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  };
   return (
-    <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div className={`dialog${wide ? " wide" : ""}`} onKeyDown={(e) => e.stopPropagation()}>
+    // close only on a click that both starts and ends on the scrim: a text selection dragged out of a field must not discard the dialog
+    <div
+      className="scrim"
+      onMouseDown={(e) => (downOnScrim.current = e.target === e.currentTarget)}
+      onMouseUp={(e) => {
+        if (downOnScrim.current && e.target === e.currentTarget) close();
+        downOnScrim.current = false;
+      }}
+    >
+      <div ref={box} className={`dialog${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} onKeyDown={onKeyDown}>
         <div className="dialog-head">
-          <h3>{title}</h3>
+          <h3 id={titleId}>{title}</h3>
           <div className="spacer" />
-          <button className="btn icon" onClick={close}>
+          <button className="btn icon" onClick={close} title="Close (Esc)" aria-label="Close">
             <I.close />
           </button>
         </div>
@@ -110,7 +167,7 @@ export function ImportDialog({ path }: { path: string }) {
     if (info.format === "excel") options.sheet = sheet;
     else Object.assign(options, { delimiter: delim, encoding: info.encoding });
     try {
-      const r = await kernel.call("import_file", { path, options, name: name || null });
+      const r = await trackJob("Importing", kernel.call("import_file", { path, options, name: name || null }));
       close();
       useStore.setState({ selected: r.card });
       if (r.changes?.length) toast("info", `Imported with ${r.changes.length} column name fix${r.changes.length > 1 ? "es" : ""}; see the inspector.`);
@@ -119,18 +176,30 @@ export function ImportDialog({ path }: { path: string }) {
       setBusy(false);
     }
   };
+  // while the file is read, leaving the dialog stops the import: no table turns up later
+  const leave = () => {
+    if (busy) kernel.stop();
+    close();
+  };
   return (
     <Dialog
       wide
       title={`Import ${basename(path)}`}
+      onClose={leave}
       foot={
         <>
           <span className="muted small" style={{ marginRight: "auto" }}>
             {info ? `${(info.size / 1024).toFixed(info.size > 1e6 ? 0 : 1)} KB` : "Reading…"}
           </span>
-          <button className="btn" onClick={close}>
-            Cancel
-          </button>
+          {busy ? (
+            <button className="btn" onClick={() => kernel.stop()} title="Stop reading the file; no table is added">
+              Stop import
+            </button>
+          ) : (
+            <button className="btn" onClick={close}>
+              Cancel
+            </button>
+          )}
           <button className="btn primary" disabled={!info || busy} onClick={go}>
             {busy ? "Importing…" : "Import"}
           </button>
@@ -425,7 +494,7 @@ export function ReshapeDialog({ op, cardId, edit }: { op: string; cardId: string
                 ))}
               </select>
               <input className="input" placeholder="result name (optional)" value={a.name ?? ""} onChange={(e) => setAggs(aggs.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
-              <button className="btn icon" onClick={() => setAggs(aggs.filter((_, j) => j !== i))}>
+              <button className="btn icon" title="Remove this summary" aria-label="Remove summary" onClick={() => setAggs(aggs.filter((_, j) => j !== i))}>
                 <I.close />
               </button>
             </div>
@@ -477,7 +546,7 @@ export function ReshapeDialog({ op, cardId, edit }: { op: string; cardId: string
                   =
                 </span>
                 <ColSelect meta={rightMeta} value={p[1]} onChange={(v) => setOn(on.map((x, j) => (j === i ? [x[0], v!] : x)))} />
-                <button className="btn icon" onClick={() => setOn(on.filter((_, j) => j !== i))}>
+                <button className="btn icon" title="Remove this key pair" aria-label="Remove key pair" onClick={() => setOn(on.filter((_, j) => j !== i))}>
                   <I.close />
                 </button>
               </div>
@@ -726,10 +795,10 @@ export function FormatDialog({ cardId, col }: { cardId: string; col?: string }) 
     : kind === "threshold" ? (value.trim() === "" ? "Enter a value to compare with." : null)
     : null;
   const go = async () => {
-    const num = Number(value);
+    const num = parseNumber(value);
     const rule: Record<string, unknown> = { kind, col: kind === "formula" && !target ? null : target, color };
     if (kind === "scale") rule.colors = scale;
-    if (kind === "threshold") Object.assign(rule, { op, value: value !== "" && !Number.isNaN(num) && op !== "contains" ? num : value });
+    if (kind === "threshold") Object.assign(rule, { op, value: num !== null && op !== "contains" ? num : value });
     if (kind === "topn") Object.assign(rule, { n, bottom });
     if (kind === "duplicates") rule.unique = unique;
     if (kind === "formula") rule.text = text;
@@ -807,7 +876,7 @@ export function FormatDialog({ cardId, col }: { cardId: string; col?: string }) 
         <div className="grid2">
           <div className="field">
             <label>How many</label>
-            <input className="input" type="number" value={n} onChange={(e) => setN(Number(e.target.value))} />
+            <NumberField value={n} min={1} integer onChange={setN} />
           </div>
           <div className="field">
             <label>Which end</label>
@@ -891,10 +960,10 @@ function BinPick({ meta, keys, bins, setBins }: { meta: TableMeta; keys: string[
               )}
             </select>
             {mode === "width" && (
-              <input className="input num" type="number" min={0} step="any" value={b!.width} onChange={(e) => set(c.id, { width: Math.max(1e-9, +e.target.value || 1) })} title="Range width" />
+              <NumberField value={b!.width ?? 1} min={1e-9} title="Range width" onChange={(v) => set(c.id, { width: v })} />
             )}
             {mode === "count" && (
-              <input className="input num" type="number" min={1} max={200} value={b!.count} onChange={(e) => set(c.id, { count: Math.max(1, Math.floor(+e.target.value || 10)) })} title="About how many ranges" />
+              <NumberField value={b!.count ?? 10} min={1} max={200} integer title="About how many ranges" onChange={(v) => set(c.id, { count: v })} />
             )}
           </div>
         );
@@ -926,6 +995,8 @@ export function FilterPopover({ cardId, col, x, y }: { cardId: string; col: stri
   const [search, setSearch] = useState("");
   const [lo, setLo] = useState<string>(current?.min != null ? String(current.min) : "");
   const [hi, setHi] = useState<string>(current?.max != null ? String(current.max) : "");
+  const loBad = lo.trim() !== "" && parseNumber(lo) === null;
+  const hiBad = hi.trim() !== "" && parseNumber(hi) === null;
   useEffect(() => {
     kernel.call("unique_values", { card: cardId, col }).then((d) => {
       setData(d);
@@ -994,11 +1065,13 @@ export function FilterPopover({ cardId, col, x, y }: { cardId: string; col: stri
           <div className="grid2" style={{ marginTop: 8, marginBottom: 8 }}>
             <div className="field">
               <label>At least {data?.min !== undefined && <span className="muted">(min {data.min})</span>}</label>
-              <input className="input num" value={lo} onChange={(e) => setLo(e.target.value)} />
+              <input className="input num" inputMode="decimal" value={lo} aria-invalid={loBad || undefined} onChange={(e) => setLo(e.target.value)} />
+              {loBad && <span className="field-error">Not a number. Type digits, like 2,5 or 2.5.</span>}
             </div>
             <div className="field">
               <label>At most {data?.max !== undefined && <span className="muted">(max {data.max})</span>}</label>
-              <input className="input num" value={hi} onChange={(e) => setHi(e.target.value)} />
+              <input className="input num" inputMode="decimal" value={hi} aria-invalid={hiBad || undefined} onChange={(e) => setHi(e.target.value)} />
+              {hiBad && <span className="field-error">Not a number. Type digits, like 2,5 or 2.5.</span>}
             </div>
           </div>
         )}
@@ -1012,20 +1085,22 @@ export function FilterPopover({ cardId, col, x, y }: { cardId: string; col: stri
           </div>
         )}
         <div style={{ display: "flex", gap: 6, justifyContent: "flex-end" }}>
-          <button className="btn" onClick={() => apply(null)} disabled={!current}>
-            Clear
+          <button className="btn" onClick={() => apply(null)} disabled={!current} title={current ? undefined : "No filter on this column yet"}>
+            Clear filter
           </button>
           <button
             className="btn primary"
+            disabled={tab === "range" && (loBad || hiBad)}
+            title={tab === "range" && (loBad || hiBad) ? "Fix the number above first" : undefined}
             onClick={() => {
               if (tab === "values") {
                 const all = data.values.length === checked.size && data.total === data.values.length;
                 apply(all ? null : { kind: "values", values: [...checked].map((k) => JSON.parse(k)) });
-              } else if (tab === "range") apply({ kind: "range", min: lo === "" ? null : Number(lo), max: hi === "" ? null : Number(hi) });
+              } else if (tab === "range") apply({ kind: "range", min: parseNumber(lo), max: parseNumber(hi) });
               else apply(q ? { kind: "text", q, regex } : null);
             }}
           >
-            Apply
+            Apply filter
           </button>
         </div>
       </div>
@@ -1118,7 +1193,7 @@ export function PromptDialog({ title, label, value, ok, onOk }: { title: string;
     >
       <div className="field">
         <label>{label}</label>
-        <input className="input" autoFocus value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} onFocus={(e) => e.target.select()} />
+        <input className="input" autoFocus value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); go(); } }} onFocus={(e) => e.target.select()} />
       </div>
     </Dialog>
   );

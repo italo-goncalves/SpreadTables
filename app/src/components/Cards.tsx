@@ -10,6 +10,7 @@ import type { CalcMeta, CardMeta, PlotMeta, TableMeta } from "../types";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { I } from "./icons";
 import { nearestLevel } from "../zoom";
+import { snapBox } from "../grid";
 import { buildSpec } from "./plotspec";
 import { FindBar, openFind } from "./FindBar";
 import { FormatBar } from "./FormatBar";
@@ -56,7 +57,7 @@ function Title({ c }: { c: CardMeta }) {
 }
 
 export function Shell({ c, cls, sub, chips, tools, bar, children, menu }: { c: CardMeta; cls: string; sub?: ReactNode; chips?: ReactNode; tools?: ReactNode; bar?: ReactNode; children: ReactNode; menu: () => MenuItem[] }) {
-  const selected = useStore((s) => s.selected === c.id);
+  const selected = useStore((s) => s.selected === c.id || s.group.includes(c.id));
   const lineage = useStore((s) => {
     if (!s.selected || s.selected === c.id) return false;
     return s.board.edges.some((e) => (e.from === s.selected && e.to === c.id) || (e.to === s.selected && e.from === c.id));
@@ -72,7 +73,11 @@ export function Shell({ c, cls, sub, chips, tools, bar, children, menu }: { c: C
         color="transparent"
         handleClassName="st-resize-handle"
         lineClassName="st-resize-line"
-        onResizeEnd={(_, p) => cmd("arrange_size", { card: c.id, x: Math.round(p.x), y: Math.round(p.y), w: Math.round(p.width), h: Math.round(p.height) })}
+        onResizeEnd={(_, p) => {
+          // with snapping on, the card's edges (not only its size) end on grid lines
+          const b = usePrefs.getState().snapToGrid ? snapBox({ x: p.x, y: p.y, w: p.width, h: p.height }, 240, 140) : { x: p.x, y: p.y, w: p.width, h: p.height };
+          cmd("arrange_size", { card: c.id, x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h) });
+        }}
       />
       <div className="card-grip" aria-hidden />
     <div className={`card ${cls}${selected ? " selected" : ""}${lineage ? " lineage" : ""}`} onMouseDown={() => useStore.getState().selected !== c.id && useStore.setState({ selected: c.id })}>

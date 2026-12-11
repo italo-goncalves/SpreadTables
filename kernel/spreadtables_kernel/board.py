@@ -28,6 +28,11 @@ class CommandError(Exception):
     pass
 
 
+class Stopped(CommandError):
+    """The person asked to stop; raised inside a command, so the board is rolled back."""
+    pass
+
+
 DEFAULT_TABLE_SIZE = (560, 380)
 DEFAULT_PLOT_SIZE = (520, 380)
 DEFAULT_CALC_SIZE = (360, 240)
@@ -321,6 +326,8 @@ class Board:
         self._tx: dict | None = None
         self._tx_after_extra: set[str] = set()
         self.on_progress = on_progress or (lambda card, label: None)
+        # set from the reader thread when a stop request arrives; long runs check it between steps
+        self.stop_flag = False
         self.path: str | None = None
         self.modified = False
         self.namespace_hook: Callable[[dict], None] | None = None

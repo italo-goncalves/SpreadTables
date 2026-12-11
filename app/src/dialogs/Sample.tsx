@@ -1,5 +1,6 @@
 // Sample tables (SPEC 17.6): random draws and bootstrap resamples, with a seed.
 import { useState } from "react";
+import { NumberField } from "../components/NumberField";
 import { FormulaInput } from "../formula/FormulaInput";
 import { cmd, useStore } from "../store";
 import type { TableMeta } from "../types";
@@ -82,7 +83,7 @@ export function SampleDialog({ card, source }: { card?: string; source?: string 
         {mode !== "strata" || !src ? (
           <div className="field">
             <label>Rows</label>
-            <input className="input num" type="number" min={1} max={1000000} value={n} onChange={(e) => setN(Math.max(1, Math.floor(+e.target.value || 1)))} />
+            <NumberField value={n} min={1} max={1000000} integer unit="rows" onChange={setN} />
           </div>
         ) : (
           <div className="field">
@@ -97,13 +98,13 @@ export function SampleDialog({ card, source }: { card?: string; source?: string 
         {src && mode === "block" && (
           <div className="field">
             <label>Rows per run</label>
-            <input className="input num" type="number" min={1} value={block} onChange={(e) => setBlock(Math.max(1, Math.floor(+e.target.value || 1)))} />
+            <NumberField value={block} min={1} integer unit="rows" onChange={setBlock} />
           </div>
         )}
         <div className="field">
           <label>Seed</label>
           <div style={{ display: "flex", gap: 6 }}>
-            <input className="input num" type="number" value={seed} onChange={(e) => setSeed(Math.floor(+e.target.value || 1))} />
+            <NumberField value={seed} integer onChange={setSeed} aria-label="Seed" />
             <button className="btn outline" title="A new seed: new draws" onClick={() => setSeed(newSeed())}>
               New
             </button>
@@ -164,7 +165,7 @@ export function SampleDialog({ card, source }: { card?: string; source?: string 
                       {i === j ? (
                         "1"
                       ) : j > i ? (
-                        <input className="input num" type="number" min={-1} max={1} step={0.05} value={matrix[i]?.[j] ?? 0} onChange={(e) => setR(i, j, Math.max(-1, Math.min(1, +e.target.value || 0)))} />
+                        <NumberField value={matrix[i]?.[j] ?? 0} min={-1} max={1} step={0.05} onChange={(v) => setR(i, j, v)} />
                       ) : (
                         <span className="muted">{matrix[i]?.[j] ?? 0}</span>
                       )}
