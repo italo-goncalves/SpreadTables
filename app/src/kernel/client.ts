@@ -163,6 +163,13 @@ export class KernelClient {
   async restart() {
     await this.transport.restart?.();
   }
+
+  /** Ask the kernel to stop what it is running. It reads this on arrival, even while busy; a run
+   *  that can stop does so at its next step, and its request then ends (with a result or a
+   *  "Stopped" error). */
+  stop() {
+    this.call("stop").catch(() => {});
+  }
 }
 
 // one connection per page, kept across hot reloads in development

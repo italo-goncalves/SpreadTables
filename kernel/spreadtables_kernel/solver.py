@@ -36,7 +36,11 @@ class SolverError(CommandError):
 
 
 class _Stop(Exception):
-    pass
+    """The search ends early: at the time limit, or because the person asked (`by_request`)."""
+
+    def __init__(self, by_request: bool = False):
+        super().__init__()
+        self.by_request = by_request
 
 
 def _num(v, what: str) -> float | None:
@@ -288,6 +292,8 @@ def run(board, setup: dict, log: bool = True) -> dict:
             key = z.tobytes()
             if key in cache:
                 return cache[key]
+            if getattr(board, "stop_flag", False):
+                raise _Stop(by_request=True)
             if time.perf_counter() > deadline:
                 raise _Stop()
             x = xcur.copy()
@@ -321,8 +327,10 @@ def run(board, setup: dict, log: bool = True) -> dict:
             msg = _message(res)
             if not getattr(res, "success", True):
                 st = "warning"
-        except _Stop:
-            st, msg = "stopped", f"Stopped after {setup['max_seconds']:g} s; the best values found are kept."
+        except _Stop as e:
+            st = "stopped"
+            msg = ("Stopped on request; the best values found are kept." if e.by_request
+                   else f"Stopped after {setup['max_seconds']:g} s; the best values found are kept.")
         if best["z"] is not None:
             xcur[idx] = best["z"]
         return best["z"] is not None, st, msg

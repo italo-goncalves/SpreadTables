@@ -5,7 +5,7 @@ import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { usePrefs } from "../prefs";
 import { UI_SCALES } from "../zoom";
-import { call, card as getCard, cmd, reportError, setTheme, tables, toast, useStore } from "../store";
+import { call, card as getCard, cmd, reportError, setTheme, tables, toast, trackJob, useStore } from "../store";
 import type { FilterSpec, TableMeta } from "../types";
 import { I } from "../components/icons";
 import { saveScript } from "../actions";
@@ -167,7 +167,7 @@ export function ImportDialog({ path }: { path: string }) {
     if (info.format === "excel") options.sheet = sheet;
     else Object.assign(options, { delimiter: delim, encoding: info.encoding });
     try {
-      const r = await kernel.call("import_file", { path, options, name: name || null });
+      const r = await trackJob("Importing", kernel.call("import_file", { path, options, name: name || null }));
       close();
       useStore.setState({ selected: r.card });
       if (r.changes?.length) toast("info", `Imported with ${r.changes.length} column name fix${r.changes.length > 1 ? "es" : ""}; see the inspector.`);
@@ -176,18 +176,30 @@ export function ImportDialog({ path }: { path: string }) {
       setBusy(false);
     }
   };
+  // while the file is read, leaving the dialog stops the import: no table turns up later
+  const leave = () => {
+    if (busy) kernel.stop();
+    close();
+  };
   return (
     <Dialog
       wide
       title={`Import ${basename(path)}`}
+      onClose={leave}
       foot={
         <>
           <span className="muted small" style={{ marginRight: "auto" }}>
             {info ? `${(info.size / 1024).toFixed(info.size > 1e6 ? 0 : 1)} KB` : "Reading…"}
           </span>
-          <button className="btn" onClick={close}>
-            Cancel
-          </button>
+          {busy ? (
+            <button className="btn" onClick={() => kernel.stop()} title="Stop reading the file; no table is added">
+              Stop import
+            </button>
+          ) : (
+            <button className="btn" onClick={close}>
+              Cancel
+            </button>
+          )}
           <button className="btn primary" disabled={!info || busy} onClick={go}>
             {busy ? "Importing…" : "Import"}
           </button>

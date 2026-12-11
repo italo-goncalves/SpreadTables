@@ -149,6 +149,35 @@ def test_solver_fits_and_undoes(fit):
     assert b.cards[calc].values[0]["value"] == pytest.approx(before)
 
 
+def test_solver_stops_on_request_and_keeps_the_best(fit):
+    """A stop request ends the search at the next try; the best values found so far are kept, undoably."""
+    b, data, params, fn, calc, v = fit
+    before = b.cards[calc].values[0]["value"]
+    reads = {"n": 0}
+
+    class StopLater(Board):
+        # the flag reads True from the 30th check on: as if Stop were pressed mid-search
+        @property
+        def stop_flag(self):
+            reads["n"] += 1
+            return reads["n"] > 30
+
+        @stop_flag.setter
+        def stop_flag(self, value):
+            pass
+
+    b.__class__ = StopLater
+    res = cmd(b, "run_solver", setup={"objective": {"card": calc, "value": v}, "goal": "min",
+                                      "variables": [{"card": params, "col": "k1", "lo": 0, "hi": 1},
+                                                    {"card": params, "col": "k2", "lo": 0}]})
+    b.__class__ = Board
+    assert res["status"] == "stopped" and "on request" in res["message"]
+    assert b.cards[calc].values[0]["value"] <= before
+    b.undo()
+    b.recompute()
+    assert b.cards[params].df.iloc[0].tolist() == [0.5, 0.5]
+
+
 def test_solver_goals_constraints_and_checks(fit):
     b, data, params, fn, calc, v = fit
     w = cmd(b, "add_calc_value", card=calc, name="Rinf val", text="=clássico[Rinf]")["value"]

@@ -25,7 +25,7 @@ from typing import Any, Callable
 
 from . import analysis, cleaning, fileio, formula, function_docs, persist, plots, script
 from . import names as N
-from .board import Board, CommandError, TableCard
+from .board import Board, CommandError, Stopped, TableCard
 from .edits import EditError
 from .formula import FormulaError
 from .recipes import RecipeError
@@ -187,6 +187,11 @@ class Kernel:
         method = header.get("method", "")
         params = header.get("params") or {}
         t0 = time.perf_counter()
+        # a stop asks to end what is running when it arrives: one left over from a finished run
+        # must not stop the next request
+        if method != "stop":
+            for b in self.boards.values():
+                b.stop_flag = False
         try:
             fn = getattr(self, "m_" + method, None)
             if fn is None:
@@ -329,6 +334,9 @@ class Kernel:
     def m_import_file(self, path: str, options: dict | None = None, name: str | None = None,
                       x: float | None = None, y: float | None = None):
         df, changes, code = fileio.read(path, options)
+        # a file is read in one piece: a stop asked for meanwhile takes effect here, before anything is added
+        if self.board.stop_flag:
+            raise Stopped("Import stopped; no table was added.")
         stem = name or os.path.splitext(os.path.basename(path))[0]
         if options and options.get("sheet") and not name:
             stem = f"{stem} {options['sheet']}"

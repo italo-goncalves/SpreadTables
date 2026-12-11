@@ -72,6 +72,8 @@ interface Store {
   progress: Record<string, string>;
   busy: Record<string, number>; // work in flight per card ("*": every card)
   running: Record<string, boolean>; // Simulations running now
+  /** Long runs that a stop request ends (solver, simulation, import), by start order. */
+  jobs: Record<number, { label: string; started: number }>;
   selection: Selection | null;
   paletteOpen: boolean;
   editText: string | null; // a text card open for editing on the board
@@ -102,6 +104,7 @@ export const useStore = create<Store>((set) => ({
   progress: {},
   busy: {},
   running: {},
+  jobs: {},
   selection: null,
   paletteOpen: false,
   editText: null,
@@ -125,7 +128,9 @@ export function dismissToast(id: number) {
 }
 
 export function reportError(e: unknown) {
-  if (e instanceof KernelError) toast("error", e.message, e.detail);
+  // a stop the person asked for is news, not a fault
+  if (e instanceof KernelError && e.kind === "Stopped") toast("info", e.message);
+  else if (e instanceof KernelError) toast("error", e.message, e.detail);
   else toast("error", String((e as Error)?.message ?? e));
 }
 
@@ -140,6 +145,20 @@ function bump(ids: string[], d: number) {
     }
     return { busy };
   });
+}
+
+let jobId = 1;
+/** Show `p` in the status bar as a run that Stop can end, while it runs. */
+export function trackJob<T>(label: string, p: Promise<T>): Promise<T> {
+  const id = jobId++;
+  useStore.setState((s) => ({ jobs: { ...s.jobs, [id]: { label, started: Date.now() } } }));
+  return p.finally(() =>
+    useStore.setState((s) => {
+      const jobs = { ...s.jobs };
+      delete jobs[id];
+      return { jobs };
+    }),
+  );
 }
 
 /** Mark cards busy while `p` runs ("*": every card). */
@@ -185,10 +204,14 @@ export function useBusy(id: string | null): boolean {
 /** Commands that change nothing a card shows: no busy spinner. */
 const QUIET = new Set(["move_card", "resize_card", "arrange", "arrange_size", "set_column_width", "count_duplicates"]);
 
+/** Commands the kernel can stop part-way, with how the status bar names them. */
+const STOPPABLE: Record<string, string> = { run_solver: "Solving", run_simulation: "Running the simulation" };
+
 /** Run a board command; errors become toasts. Returns the result or undefined on error. */
 export async function cmd<T = any>(name: string, params: Record<string, unknown> = {}): Promise<T | undefined> {
   try {
-    const run = kernel.callRaw("command", { name, params });
+    const call = kernel.callRaw("command", { name, params });
+    const run = STOPPABLE[name] ? trackJob(STOPPABLE[name], call) : call;
     const { result, ms } = await (QUIET.has(name) ? run : trackBusy(affectedBy(params), run));
     if (ms !== undefined) useStore.setState({ lastMs: ms });
     return result as T;

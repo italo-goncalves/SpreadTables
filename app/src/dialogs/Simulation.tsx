@@ -21,7 +21,7 @@ export async function runSimulation(id: string) {
 }
 
 export function stopRuns() {
-  kernel.call("stop", {}).catch(() => {});
+  kernel.stop();
 }
 
 export function SimulationDialog({ card, driver: first }: { card?: string; driver?: string }) {

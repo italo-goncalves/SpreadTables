@@ -24,7 +24,7 @@ import {
   showScript,
   summaryStats,
 } from "../actions";
-import { isTauri } from "../kernel/client";
+import { isTauri, kernel } from "../kernel/client";
 import { stepUiScale, usePrefs } from "../prefs";
 import { card as getCard, cmd, dismissToast, redo, reportError, S, setTheme, tables, toggleStats, undo, useBusy, useStore } from "../store";
 import type { TableMeta } from "../types";
@@ -187,6 +187,7 @@ export function StatusBar() {
           {progress}
         </span>
       )}
+      <JobStatus />
       <div className="right">
         {sel && sel.count > 1 && (
           <>
@@ -202,6 +203,29 @@ export function StatusBar() {
         <span>{isTauri ? "desktop" : "browser"}</span>
       </div>
     </footer>
+  );
+}
+
+/** The run Stop can end, once it has taken a second: what it is, how long so far, and Stop. */
+function JobStatus() {
+  const job = useStore((s) => Object.values(s.jobs)[0]);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!job) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [job]);
+  if (!job) return null;
+  const s = Math.floor((now - job.started) / 1000);
+  if (s < 1) return null;
+  return (
+    <span className="job-status">
+      {job.label}, {s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`}
+      <button className="status-action" title="Stop at the next step. A solver keeps the best values found; a simulation keeps the runs done; an import adds no table." onClick={() => kernel.stop()}>
+        Stop
+      </button>
+    </span>
   );
 }
 

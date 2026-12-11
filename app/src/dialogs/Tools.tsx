@@ -530,9 +530,15 @@ export function SolverDialog({ objective, solver }: { objective?: { card: string
           <span className="muted small" style={{ marginRight: "auto" }}>
             {busy ? prog ?? "Solving…" : nCells ? `${nCells} cell${nCells === 1 ? "" : "s"} to change` : "Choose the cells to change"}
           </span>
-          <button className="btn" onClick={close} disabled={busy}>
-            Close
-          </button>
+          {busy ? (
+            <button className="btn" onClick={() => kernel.stop()} title="End the search at the next try; the best values found so far are kept">
+              Stop solving
+            </button>
+          ) : (
+            <button className="btn" onClick={close}>
+              Close
+            </button>
+          )}
           <button className="btn" onClick={save} disabled={!ready || busy}>
             {setup.id ? "Save setup" : "Save with board"}
           </button>

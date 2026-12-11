@@ -558,4 +558,5 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .toast-close:hover { background: var(--st-surface-2); color: var(--st-text); }
 .status-action { border: 1px solid var(--st-line-strong); border-radius: 4px; background: none; color: var(--st-text); font: inherit; padding: 0 6px; margin-left: 8px; min-height: 20px; cursor: pointer; }
 .status-action:hover { background: var(--st-surface-2); }
+.job-status { color: var(--st-orange); font-variant-numeric: tabular-nums; }
 
