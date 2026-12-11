@@ -1,6 +1,6 @@
 [project]
 name = "spreadtables-kernel"
-version = "0.1.3"
+version = "0.1.4"
 description = "pandas kernel for the SpreadTables board"
 requires-python = ">=3.12"
 license = "MIT"
