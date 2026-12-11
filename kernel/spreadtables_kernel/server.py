@@ -23,14 +23,14 @@ import time
 import traceback
 from typing import Any, Callable
 
-from . import analysis, fileio, formula, function_docs, persist, plots, script
+from . import analysis, cleaning, fileio, formula, function_docs, persist, plots, script
 from . import names as N
-from .board import Board, CommandError, TableCard
+from .board import Board, CommandError, Stopped, TableCard
 from .edits import EditError
 from .formula import FormulaError
 from .recipes import RecipeError
 
-VERSION = "0.1.3"
+VERSION = "0.2.0"
 USER_ERRORS = (CommandError, FormulaError, RecipeError, EditError, fileio.FileError, N.NameError_,
                FileNotFoundError, PermissionError, ValueError, KeyError)
 
@@ -105,6 +105,21 @@ class Kernel:
     def _is_blank(b: Board) -> bool:
         return not b.cards and not b.functions and not b.path and not b.modified
 
+    def peek(self, frame: bytes) -> None:
+        """Called by the reader thread as each message arrives: a stop request takes effect at
+        once (a long run checks for it between steps), even while the kernel is busy."""
+        try:
+            header, _ = decode(frame)
+        except Exception:  # noqa: BLE001 - handled (and reported) when it is processed
+            return
+        if header.get("method") == "stop":
+            for b in self.boards.values():
+                b.stop_flag = True
+
+    def m_stop(self):
+        """Stop a long run between its steps (the flag is set by `peek` on arrival)."""
+        return {}
+
     def board_meta(self) -> dict:
         m = self.board.meta()
         m["board_id"] = self.active
@@ -148,11 +163,17 @@ class Kernel:
                 if frame is None:
                     return
                 changed |= self.handle(frame)
-            if self.board.dirty:
-                self.board.recompute()
-                changed = True
-            if changed:
-                self.emit("board", self.board_meta())
+            # a fault in recomputing or describing the board must not end the kernel: the
+            # boards (and unsaved work) live in this process
+            try:
+                if self.board.dirty:
+                    self.board.recompute()
+                    changed = True
+                if changed:
+                    self.emit("board", self.board_meta())
+            except Exception as e:  # noqa: BLE001
+                traceback.print_exc()
+                self.emit("error", {"message": f"Internal error while updating the board: {type(e).__name__}: {e}"})
 
     def handle(self, item) -> bool:
         """`item` is a frame, or (reply function, frame) when several clients share the kernel:
@@ -166,6 +187,11 @@ class Kernel:
         method = header.get("method", "")
         params = header.get("params") or {}
         t0 = time.perf_counter()
+        # a stop asks to end what is running when it arrives: one left over from a finished run
+        # must not stop the next request
+        if method != "stop":
+            for b in self.boards.values():
+                b.stop_flag = False
         try:
             fn = getattr(self, "m_" + method, None)
             if fn is None:
@@ -249,6 +275,12 @@ class Kernel:
     def m_changes(self, card: str):
         return self.board.changes(card)
 
+    def m_column_profile(self, card: str, col: str):
+        return cleaning.profile(self.board, card, col)
+
+    def m_similar_values(self, card: str, col: str, method: str = "spelling"):
+        return cleaning.similar_groups(self.board, card, col, method)
+
     def m_lex(self, text: str):
         return [t.to_json() for t in formula.lex(text, keep_space=True)]
 
@@ -302,6 +334,9 @@ class Kernel:
     def m_import_file(self, path: str, options: dict | None = None, name: str | None = None,
                       x: float | None = None, y: float | None = None):
         df, changes, code = fileio.read(path, options)
+        # a file is read in one piece: a stop asked for meanwhile takes effect here, before anything is added
+        if self.board.stop_flag:
+            raise Stopped("Import stopped; no table was added.")
         stem = name or os.path.splitext(os.path.basename(path))[0]
         if options and options.get("sheet") and not name:
             stem = f"{stem} {options['sheet']}"
@@ -448,6 +483,7 @@ def serve_stdio() -> None:
                 return
             (n,) = struct.unpack("<I", head)
             data = inp.read(n)
+            k.peek(data)
             k.inbox.put(data)
 
     threading.Thread(target=reader, daemon=True).start()
@@ -481,6 +517,7 @@ def serve_ws(host: str = "127.0.0.1", port: int = 8977) -> None:
             for msg in conn:
                 if isinstance(msg, str):
                     msg = msg.encode()
+                k.peek(msg)
                 k.inbox.put((reply, msg))
         finally:
             conns.discard(conn)

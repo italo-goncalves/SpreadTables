@@ -1,5 +1,5 @@
 import { useViewport } from "@xyflow/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   countDuplicates,
   exportTables,
@@ -9,6 +9,7 @@ import {
   newPlot,
   newTable,
   newCalcTable,
+  newTextCard,
   closeTab,
   cycleTab,
   openBoard,
@@ -16,16 +17,18 @@ import {
   switchTab,
   openSolver,
   reshape,
+  reloadTable,
   restartKernel,
   saveBoard,
   saveScript,
   showScript,
   summaryStats,
 } from "../actions";
-import { isTauri } from "../kernel/client";
+import { isTauri, kernel } from "../kernel/client";
 import { stepUiScale, usePrefs } from "../prefs";
-import { card as getCard, cmd, dismissToast, redo, S, setTheme, tables, toggleStats, undo, useStore } from "../store";
+import { card as getCard, cmd, dismissToast, redo, reportError, S, setTheme, tables, toggleStats, undo, useBusy, useStore } from "../store";
 import type { TableMeta } from "../types";
+import type { Toast } from "../store";
 import { openFind } from "./FindBar";
 import { openFunctionHelp } from "../formula/FunctionHelp";
 import { I } from "./icons";
@@ -115,6 +118,9 @@ export function TopBar() {
       <button className="btn" onClick={() => newCalc()} title="New calc card">
         <I.calc /> Calc
       </button>
+      <button className="btn" onClick={() => newTextCard()} title="New text card: notes in Markdown, for explanations and instructions">
+        <I.note /> Text
+      </button>
       <button className="btn" onClick={() => openFunctions()} title="Board functions: your own formulas with typed variables">
         <I.fx /> Functions
       </button>
@@ -157,20 +163,31 @@ export function StatusBar() {
   const c = useStore((s) => s.board.cards.find((x) => x.id === s.selected));
   const ms = useStore((s) => s.lastMs);
   const progress = useStore((s) => Object.values(s.progress)[0]);
+  const anyBusy = useBusy(null);
   const { zoom } = useViewport();
   const fmt = (n: number) => (Math.abs(n) >= 1e6 || Number.isInteger(n) ? n.toLocaleString() : Number(n.toPrecision(6)).toLocaleString());
   return (
     <footer className="statusbar">
       <span>
-        <span className={`status-dot ${ks}`} />
-        {ks === "ready" ? "kernel ready" : ks === "connecting" ? "starting kernel…" : "kernel stopped"}
+        <span className={`status-dot ${ks}${anyBusy && ks === "ready" ? " busy" : ""}`} title={anyBusy ? "Computing…" : undefined} />
+        {ks === "ready" ? "kernel ready" : ks === "connecting" ? "starting kernel…" : isTauri ? "kernel stopped" : "kernel stopped, reconnecting…"}
+        {ks === "lost" && isTauri && (
+          <button className="status-action" title="Start the Python kernel again. Changes not saved to a board file are lost." onClick={() => restartKernel().catch(reportError)}>
+            Restart kernel
+          </button>
+        )}
       </span>
       {c?.kind === "table" && (
         <span>
           {c.name}: {c.nview.toLocaleString()} {c.nview !== c.nrows ? `of ${c.nrows.toLocaleString()} ` : ""}rows
         </span>
       )}
-      {progress && <span style={{ color: "var(--st-orange)" }}>{progress}</span>}
+      {progress && (
+        <span role="status" style={{ color: "var(--st-orange)" }}>
+          {progress}
+        </span>
+      )}
+      <JobStatus />
       <div className="right">
         {sel && sel.count > 1 && (
           <>
@@ -189,12 +206,37 @@ export function StatusBar() {
   );
 }
 
+/** The run Stop can end, once it has taken a second: what it is, how long so far, and Stop. */
+function JobStatus() {
+  const job = useStore((s) => Object.values(s.jobs)[0]);
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (!job) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [job]);
+  if (!job) return null;
+  const s = Math.floor((now - job.started) / 1000);
+  if (s < 1) return null;
+  return (
+    <span className="job-status">
+      {job.label}, {s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`}
+      <button className="status-action" title="Stop at the next step. A solver keeps the best values found; a simulation keeps the runs done; an import adds no table." onClick={() => kernel.stop()}>
+        Stop
+      </button>
+    </span>
+  );
+}
+
 export function MenuLayer() {
   const m = useStore((s) => s.menu);
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   useEffect(() => {
     if (!m) return;
+    // the menu takes focus so arrow keys work; focus goes back where it was when it closes
+    const opener = document.activeElement as HTMLElement | null;
     const close = () => useStore.setState({ menu: null });
     // in the capture phase: the board's pan and drag handlers stop pointer events from bubbling
     const outside = (e: Event) => !ref.current?.contains(e.target as Node) && close();
@@ -211,6 +253,8 @@ export function MenuLayer() {
       window.removeEventListener("wheel", outside, true);
       window.removeEventListener("keydown", k);
       window.removeEventListener("blur", close);
+      // only when focus went down with the menu: a click elsewhere keeps its own focus
+      if (opener?.isConnected && (!document.activeElement || document.activeElement === document.body)) opener.focus({ preventScroll: true });
     };
   }, [m]);
   useEffect(() => {
@@ -218,15 +262,33 @@ export function MenuLayer() {
     const r = ref.current.getBoundingClientRect();
     setPos({ x: Math.max(8, Math.min(m.x, window.innerWidth - r.width - 8)), y: Math.max(8, Math.min(m.y, window.innerHeight - r.height - 8)) });
   }, [m]);
+  // after it is placed: a hidden menu cannot take focus
+  useEffect(() => {
+    if (pos) ref.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+  }, [pos]);
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const items = [...(ref.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
+    const i = items.indexOf(document.activeElement as HTMLButtonElement);
+    const go = (n: number) => {
+      e.preventDefault();
+      items[(n + items.length) % items.length]?.focus();
+    };
+    if (e.key === "ArrowDown") go(i + 1);
+    else if (e.key === "ArrowUp") go(i < 0 ? items.length - 1 : i - 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(items.length - 1);
+    else if (e.key === "Tab") e.preventDefault();
+  };
   if (!m) return null;
   return (
-    <div className="menu" ref={ref} style={{ left: pos?.x ?? m.x, top: pos?.y ?? m.y, visibility: pos ? "visible" : "hidden" }} onMouseDown={(e) => e.stopPropagation()}>
+    <div className="menu" role="menu" ref={ref} style={{ left: pos?.x ?? m.x, top: pos?.y ?? m.y, visibility: pos ? "visible" : "hidden" }} onMouseDown={(e) => e.stopPropagation()} onKeyDown={onKeyDown}>
       {m.items.map((it, i) =>
         it === "-" ? (
-          <hr key={i} />
+          <hr key={i} role="separator" />
         ) : (
           <button
             key={i}
+            role="menuitem"
             disabled={it.disabled}
             className={it.danger ? "danger" : ""}
             onClick={() => {
@@ -248,27 +310,56 @@ export function Toasts() {
   return (
     <div className="toasts">
       {toasts.map((t) => (
-        <div key={t.id} className={`toast ${t.kind}`}>
-          {t.text}
-          {t.action && (
-            <button
-              className="btn toast-action"
-              onClick={() => {
-                dismissToast(t.id);
-                t.action!.run();
-              }}
-            >
-              {t.action.label}
-            </button>
-          )}
-          {t.detail && (
-            <details>
-              <summary>details</summary>
-              {t.detail}
-            </details>
-          )}
-        </div>
+        <ToastItem key={t.id} t={t} />
       ))}
+    </div>
+  );
+}
+
+function ToastItem({ t }: { t: Toast }) {
+  const [held, setHeld] = useState(0);
+  // the timer counts only while nobody is reading or using the toast
+  const left = useRef(t.ttl);
+  useEffect(() => {
+    if (left.current === null || held > 0) return;
+    const start = Date.now();
+    const id = setTimeout(() => dismissToast(t.id), left.current);
+    return () => {
+      clearTimeout(id);
+      if (left.current !== null) left.current = Math.max(1500, left.current - (Date.now() - start));
+    };
+  }, [held, t.id]);
+  const hold = (d: number) => () => setHeld((h) => Math.max(0, h + d));
+  return (
+    <div
+      className={`toast ${t.kind}`}
+      role={t.kind === "error" ? "alert" : "status"}
+      onMouseEnter={hold(1)}
+      onMouseLeave={hold(-1)}
+      onFocus={hold(1)}
+      onBlur={hold(-1)}
+    >
+      <span className="toast-text">{t.text}</span>
+      {t.action && (
+        <button
+          className="btn toast-action"
+          onClick={() => {
+            dismissToast(t.id);
+            t.action!.run();
+          }}
+        >
+          {t.action.label}
+        </button>
+      )}
+      <button className="toast-close" title="Dismiss" aria-label="Dismiss" onClick={() => dismissToast(t.id)}>
+        <I.close />
+      </button>
+      {t.detail && (
+        <details>
+          <summary>details</summary>
+          {t.detail}
+        </details>
+      )}
     </div>
   );
 }
@@ -298,6 +389,9 @@ function paletteItems(): PaletteItem[] {
     { group: "File", label: "Export all tables to XLSX…", run: () => exportTables(tables().map((t) => t.id)) },
     { group: "Board", label: "New blank table…", run: () => newTable() },
     { group: "Board", label: "New calc table…", run: () => newCalcTable() },
+    { group: "Board", label: "New text card (Markdown notes)", run: () => newTextCard() },
+    { group: "Board", label: "New Sample table (random draws)…", run: () => useStore.setState({ dialog: { kind: "sample" } }) },
+    { group: "Board", label: "New Simulation…", run: () => useStore.setState({ dialog: { kind: "simulation" } }) },
     { group: "Board", label: "Board functions…", run: () => openFunctions() },
     { group: "Help", label: "Formula functions (every function by category)", run: () => openFunctionHelp() },
     { group: "Board", label: "Solver…", run: () => openSolver() },
@@ -322,6 +416,7 @@ function paletteItems(): PaletteItem[] {
     const t = sel as TableMeta;
     const g = t.name;
     items.unshift(
+      ...(t.origin.file && !t.derived ? [{ group: g, label: "Reload from file", run: () => reloadTable(t.id) }] : []),
       { group: g, label: "Pivot…", run: () => reshape("pivot", t.id) },
       { group: g, label: "Melt to long form…", run: () => reshape("melt", t.id) },
       { group: g, label: "Group by…", run: () => reshape("group_by", t.id) },

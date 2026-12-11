@@ -22,7 +22,7 @@ def _block_literal(values: list[list], ncols: int) -> str:
     return "[" + ", ".join("[" + ", ".join(E._lit(x) for x in r) + "]" for r in values) + "]"
 
 
-def _calc_lines(board: Board, c: TableCard, pyn: dict) -> list[str]:
+def _calc_lines(board: Board, c: TableCard, pyn: dict, group: list[str] | None = None) -> list[str]:
     """A calc table's formulas: each formula column as one vectorised line, then each cell
     with its own formula or value as one line, in an order where every cell comes after
     what it uses. When the cells and columns depend on each other in a circle (allowed on
@@ -31,8 +31,10 @@ def _calc_lines(board: Board, c: TableCard, pyn: dict) -> list[str]:
     var = pyn[c.id]
     namer = board.namer(c, pyn)
     names = dict(c.cols.pairs)
-    fcols = {f["col"]: f for f in c.formulas}
-    overs = {(o["row"], o["col"]): o for o in c.overrides() if o["col"] in names and o["row"] in c.df.index}
+    mine = set(group) if group is not None else set(names)
+    fcols = {f["col"]: f for f in c.formulas if f["col"] in mine}
+    overs = {(o["row"], o["col"]): o for o in c.overrides()
+             if o["col"] in names and o["col"] in mine and o["row"] in c.df.index}
     labels = list(c.df.index)
     rn = names[c.calc["rownames"]]
     keys = {lab: v for lab, v in zip(labels, c.df[rn].tolist()) if not is_missing(v)}
@@ -134,6 +136,8 @@ def _calc_lines(board: Board, c: TableCard, pyn: dict) -> list[str]:
     for u in sorted(units, key=str):
         visit(u)
 
+    if not units:
+        return []
     lines = [f"# {c.name} is a calc table: cells with their own formula are set one by one"]
 
     def cell_line(label: int, col: str, ast: dict | None, value=None, text: str = "") -> list[str]:
@@ -160,7 +164,7 @@ def _calc_lines(board: Board, c: TableCard, pyn: dict) -> list[str]:
         lines.append(f"{var}[{names[col]!r}] = None")
     done = set()
     for r, col in c.calc_order:
-        if (r, col) in done or col not in names or r not in c.df.index:
+        if (r, col) in done or col not in names or col not in mine or r not in c.df.index:
             continue
         done.add((r, col))
         o = overs.get((r, col))
@@ -176,6 +180,113 @@ def _calc_lines(board: Board, c: TableCard, pyn: dict) -> list[str]:
     return lines
 
 
+def _node_lines(board: Board, node: tuple, pyn: dict, ctx: dict) -> list[str]:
+    """The script lines that compute one node of the board (a table's data, a formula
+    column, a calc table's cells, a calc value)."""
+    kind, cid = node[0], node[1]
+    c = board.cards[cid]
+    body: list[str] = []
+    if kind == "b" and isinstance(c, TableCard):
+        var = pyn[cid]
+        body.append("")
+        if c.derived:
+            r = c.origin["recipe"]
+            srcs = ", ".join(board.cards[i].name for i in r["inputs"] if i in board.cards)
+            body.append(f"# ---- {c.name}: {r['op'].replace('_', ' ')}" + (f" of {srcs}" if srcs else "") + " ----")
+            if c.frozen:
+                body.append("# (frozen on the board: the board shows an older result)")
+            subs = {f"in{i}": pyn.get(x, x) for i, x in enumerate(r["inputs"])}
+            for line in c.recipe_code:
+                for k, v in subs.items():
+                    line = line.replace("{" + k + "}", v)
+                body.append(line)
+            ctx["used"] |= c.helpers_used
+            body.append(f"{var} = out.reset_index(drop=True)")
+        else:
+            o = c.origin
+            body.append(f"# ---- {c.name}: source" + (f" ({o['file']})" if o.get("file") else "") + " ----")
+            if o.get("read_code"):
+                body.extend(o["read_code"])
+            else:
+                rel = f"{ctx['stem']}_data/{var}.parquet"
+                ctx["data_files"][rel] = c.base
+                body.append(f"df = pd.read_parquet(os.path.join(HERE, {rel!r}))")
+            cols = c.base_cols.copy()
+            for e in c.edits:
+                line = E.code(e, cols, f"block_{e['n']}")
+                if f"block_{e['n']}" in line:
+                    body.append(f"block_{e['n']} = {_block_literal(e['values'], len(e['cols']))}")
+                body.append(line)
+                _advance_cols(cols, e)
+            body.append(f"{var} = df")
+    elif kind == "f" and isinstance(c, TableCard):
+        f = next(f for f in c.formulas if f["col"] == node[2])
+        if f.get("error"):
+            return [f"# formula column {f['name']!r} of {c.name} has an error: {f['error']}"]
+        code, _ = F.compile_(f["ast"], board.namer(c, pyn), df=pyn[cid])
+        body.append(f"# {c.name}[{f['name']}] {f.get('text', '')}")
+        body.append(f"{pyn[cid]}[{f['name']!r}] = {code}")
+    elif kind == "ct" and isinstance(c, TableCard):
+        body.extend(_calc_lines(board, c, pyn, board._calc_group(c, node[2])))
+    elif kind == "v" and isinstance(c, CalcCard):
+        v = c.value(node[2])
+        if v.get("error") or not v.get("ast"):
+            return [f"# {v['name']}: {v.get('error') or 'empty'}"]
+        code, _ = F.compile_(v["ast"], board.namer(None, pyn), has_table=False)
+        body.append(f"{pyn[(cid, v['id'])]} = {code}  # {c.name}: {v['name']} {v.get('text', '')}")
+    return body
+
+
+def _simulation_lines(board: Board, c: TableCard, pyn: dict, ctx: dict) -> list[str]:
+    """A Simulation (ADR 0003): the steps between its inputs and outputs as a function, and a
+    loop calling it once per row of the Driver table."""
+    from . import names as N
+    from . import simulation as SIM
+    r = c.origin["recipe"]
+    var, driver = pyn[c.id], pyn.get(r["inputs"][0], r["inputs"][0])
+    tables = list(dict.fromkeys(i["card"] for i in r.get("set", [])))
+    outputs = [("v", o["card"], o["value"]) for o in r.get("record", [])]
+    order, starts = SIM.plan(board, tables, outputs)
+    inner = [nd for nd in order if nd not in starts]
+    in_plan = {nd[1] for nd in inner if nd[0] == "b"}
+    # tables changed inside the function are its own copies, so runs never leak into each other
+    own = list(dict.fromkeys([pyn[t] for t in tables] + [pyn[nd[1]] for nd in inner if nd[0] in ("f", "ct")
+                                                         and nd[1] not in in_plan]))
+    taken = {"i", "row", "rows", "np", "pd", *own}
+    args = {f: N.python_identifier(f, taken) for f in SIM.input_columns(r)}
+    fn = f"model_{var}"
+    lines = ["", f"# ---- {c.name}: a Simulation, one run per row of {board.cards[r['inputs'][0]].name} ----",
+             f"def {fn}({', '.join(args.values())}{', ' if args else ''}i=0, "
+             + ", ".join(f"{t}={t}" for t in own) + "):"]
+    body = [f"{t} = {t}.copy()" for t in own]
+    for inp in r.get("set", []):
+        t = board.cards[inp["card"]]
+        tv = pyn[t.id]
+        if inp["kind"] == "cell":
+            name = t.edited_cols.name(inp["col"])
+            row = repr(inp["row"]) if inp.get("row") is not None else f"{tv}.index[0]"
+            body.append(f"{tv}.loc[{row}, {name!r}] = {args[inp['from']]}")
+        else:
+            rep = args[inp["from"]] if inp.get("from") else "i"
+            body.append(f"{tv} = resample_rows({tv}, len({tv}), np.random.default_rng({int(inp['seed'])} + int({rep})), "
+                        f"by={inp.get('by')!r}, block={inp.get('block')!r})")
+            ctx["used"].add("resample_rows")
+    for nd in inner:
+        body.extend(ln for ln in _node_lines(board, nd, pyn, ctx) if ln != "")
+    if r.get("solver"):
+        name = board.solvers.get(r["solver"], {}).get("name", r["solver"])
+        body.append(f"# (on the board, the solver setup {name!r} runs here on each run; this script does not)")
+    rec = ", ".join(f"{o['name']!r}: {pyn.get((o['card'], o['value']), o['value'])}" for o in r.get("record", []))
+    body.append(f"return {{{rec}}}")
+    lines += ["    " + ln for ln in body]
+    keep = ", ".join(f"{f!r}: row[{f!r}]" for f in args)
+    call = ", ".join(f"row[{f!r}]" for f in args)
+    lines += ["", "rows = []", f"for i, (_, row) in enumerate({driver}.iterrows()):",
+              f"    rows.append({{{keep}{', ' if keep else ''}**{fn}({call}{', ' if call else ''}i=i)}})",
+              f"{var} = pd.DataFrame(rows)"]
+    return lines
+
+
 def export(board: Board, path: str | None = None) -> tuple[str, dict[str, pd.DataFrame]]:
     """Returns (script text, {relative parquet path: frame} for embedded source data)."""
     board.recompute()
@@ -186,59 +297,18 @@ def export(board: Board, path: str | None = None) -> tuple[str, dict[str, pd.Dat
     used_helpers: set[str] = set()
     body: list[str] = []
 
+    notes = [c for c in board.cards.values() if c.kind == "text" and getattr(c, "text", "").strip()]
+    for c in notes:
+        body.append("")
+        body.append(f"# ---- {c.name} (notes on the board) ----")
+        body.extend(("# " + line).rstrip() for line in c.text.splitlines())
+    ctx = {"stem": stem, "data_files": data_files, "used": used_helpers}
     for node in order:
-        kind, cid = node[0], node[1]
-        c = board.cards[cid]
-        if kind == "b" and isinstance(c, TableCard):
-            var = pyn[cid]
-            body.append("")
-            if c.derived:
-                r = c.origin["recipe"]
-                srcs = ", ".join(board.cards[i].name for i in r["inputs"] if i in board.cards)
-                body.append(f"# ---- {c.name}: {r['op'].replace('_', ' ')} of {srcs} ----")
-                if c.frozen:
-                    body.append("# (frozen on the board: the board shows an older result)")
-                subs = {f"in{i}": pyn.get(x, x) for i, x in enumerate(r["inputs"])}
-                for line in c.recipe_code:
-                    for k, v in subs.items():
-                        line = line.replace("{" + k + "}", v)
-                    body.append(line)
-                used_helpers |= c.helpers_used
-                body.append(f"{var} = out.reset_index(drop=True)")
-            else:
-                o = c.origin
-                body.append(f"# ---- {c.name}: source" + (f" ({o['file']})" if o.get("file") else "") + " ----")
-                if o.get("read_code"):
-                    body.extend(o["read_code"])
-                else:
-                    rel = f"{stem}_data/{var}.parquet"
-                    data_files[rel] = c.base
-                    body.append(f"df = pd.read_parquet(os.path.join(HERE, {rel!r}))")
-                cols = c.base_cols.copy()
-                for e in c.edits:
-                    line = E.code(e, cols, f"block_{e['n']}")
-                    if f"block_{e['n']}" in line:
-                        body.append(f"block_{e['n']} = {_block_literal(e['values'], len(e['cols']))}")
-                    body.append(line)
-                    _advance_cols(cols, e)
-                body.append(f"{var} = df")
-        elif kind == "f" and isinstance(c, TableCard):
-            f = next(f for f in c.formulas if f["col"] == node[2])
-            if f.get("error"):
-                body.append(f"# formula column {f['name']!r} of {c.name} has an error: {f['error']}")
-                continue
-            code, _ = F.compile_(f["ast"], board.namer(c, pyn), df=pyn[cid])
-            body.append(f"# {c.name}[{f['name']}] {f.get('text', '')}")
-            body.append(f"{pyn[cid]}[{f['name']!r}] = {code}")
-        elif kind == "ct" and isinstance(c, TableCard):
-            body.extend(_calc_lines(board, c, pyn))
-        elif kind == "v" and isinstance(c, CalcCard):
-            v = c.value(node[2])
-            if v.get("error") or not v.get("ast"):
-                body.append(f"# {v['name']}: {v.get('error') or 'empty'}")
-                continue
-            code, _ = F.compile_(v["ast"], board.namer(None, pyn), has_table=False)
-            body.append(f"{pyn[(cid, v['id'])]} = {code}  # {c.name}: {v['name']} {v.get('text', '')}")
+        c = board.cards[node[1]]
+        if node[0] == "b" and isinstance(c, TableCard) and c.derived and c.origin["recipe"].get("op") == "simulate":
+            body.extend(_simulation_lines(board, c, pyn, ctx))
+        else:
+            body.extend(_node_lines(board, node, pyn, ctx))
 
     head = [
         '"""SpreadTables board exported as a pandas script.',
@@ -262,8 +332,8 @@ def export(board: Board, path: str | None = None) -> tuple[str, dict[str, pd.Dat
             head.append(f"#   {f['name']}({sig}) {f['text']}" + (f"  -- {f['doc']}" if f["doc"] else ""))
     joined = "\n".join(body)
     used_helpers |= {name for name in helpers.HELPERS if f"{name}(" in joined}
-    if "scan" in used_helpers:
-        used_helpers.add("tidy")
+    for h in list(used_helpers):
+        used_helpers |= helpers.NEEDS.get(h, set())
     for h in sorted(used_helpers):
         head += ["", "", inspect.getsource(helpers.HELPERS[h]).rstrip()]
     text = "\n".join(head + [""] + body) + "\n"

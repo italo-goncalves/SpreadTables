@@ -357,9 +357,179 @@ terms in `GLOSSARY.md`.
   reply. Opening the help page from a dialog (the formula column dialog) returns to that
   dialog when the page closes.
 
+## Phase 1: busy spinner, format bar, number formats, validation (2026-12-01)
+
+- **Busy spinner:** the store counts work in flight per card (`busy`, `trackBusy`). A
+  command marks the cards it names and everything downstream of them on the board's edges
+  (undo, redo and commands naming no card mark every card); grid row fetches and plot data
+  mark their own card. `useBusy` turns on only after 150 ms. Moving and resizing cards
+  never spin.
+- **Number formats** are view state (`view.numfmt`), applied where cells are turned into
+  text in the kernel, so Find matches what is shown. Halves round away from zero
+  (0.125 → 0.13), as in spreadsheets, unlike Python's own formatting.
+- **Validation rules** live on the table (`rules`, saved with it), checked by typing,
+  pasting, fill down and calc-table edits before anything is written; a pasted block with
+  one bad value writes nothing. Text values match ignoring case. Columns with allowed
+  values edit through a short list (`ChoiceEditor`, Glide's `provideEditor`).
+- **Datasets:** Palmer Penguins, Titanic and Old Faithful added to `samples/` (sources and
+  licences in `samples/README.md`); `samples/penguins.stb` shows formats and rules and is
+  built by `kernel/scripts/make_samples.py`.
+
+## Phase 2: Reload (2026-12-01)
+
+- **Reload** (card menu, inspector, palette) is an undoable command that reads the file
+  again with the stored import options; a bare file name is looked for next to the board
+  file, as in the sample boards.
+- **Rows keep their labels by position**; rows beyond the old length get unused labels, so
+  they never collide with rows inserted by hand. Columns keep their ids by name, so
+  formulas, formats and rules survive.
+- **A cell edit is replayed only where the cell still holds the value it had before the
+  edit** (its recorded `prev`); otherwise, and for any edit that fails, it is left out and
+  listed in the message. This catches a file whose rows moved, though not a file whose
+  rows moved and kept the same values in the edited cells.
+
+## Phase 3: cleaning (2026-12-01)
+
+- **Nothing is cleaned in place** (ADR 0004). `clean_column` adds a formula column right
+  after the column it cleans, or a step to a **Cleaned table** (a derived table, recipe op
+  `clean`, whose steps run in `cleaning.py`). A step's formula names columns as they are at
+  that step, by name, so a step naming a column the source renamed shows a warning and the
+  table still computes. Steps can be switched off, reordered and deleted; each reports how
+  many values changed or rows it removed (text read as numbers counts only values that
+  were not already that number).
+- **Formula columns may sit anywhere** (`after`), and may use any other column of their
+  table; loops are refused by the board's dependency order, as before.
+- **Mapping tables** are ordinary tables, not calc tables, because keys may differ only by
+  case (`gentoo`, `Gentoo`). They list every value of the column, unchanged ones mapped to
+  themselves, so the profile can point at values a mapping does not cover (new spellings
+  after a Reload) and add them.
+- **Similar values** group by a fold (no case, accents, punctuation, extra spaces) and, for
+  spelling, an edit distance of 1 to 3 by length between folded values that start with the
+  same letter, compared pairwise among up to 3,000 distinct values. On auto-mpg it finds
+  exactly chevroelt, toyouta, vokswagen and maxda; chevy, vw and mercedes are merged by
+  hand.
+- **New functions:** `SQUISH UNACCENT PROPER REGEXREPLACE NUMBER LUMP LUMPMIN`.
+- **Samples:** `samples/penguins_messy.csv` (made by `kernel/scripts/make_messy.py`, fixed
+  seed) and `samples/cleaning.stb`, whose Cleaned table gives back the real penguin counts
+  (344 birds; Adelie 152, Gentoo 124, Chinstrap 68).
+
+## Phase 4: exploration (2026-12-01)
+
+- **Bins** are part of group-by and pivot recipes (`bins`: width, about N ranges with a
+  round width, or a date period). A number key becomes "x from" and, in a group-by, "x to";
+  a date key becomes "x (month)" holding the period's start. Each width gets its own
+  script variable (`w1`, `w2`). Pivot labels that are whole numbers drop the ".0".
+- **Drill-down** (a group-by or pivot row's menu, Show source rows) replaces the source
+  table's column filters with the key values of that row (a bin: its range, the upper end
+  left out, a new `below` flag of range filters) and selects the source.
+- **Linked filters:** dragging a box over a point, line or area plot, or clicking a bar,
+  sets range or value filters on the plot's table and on tables derived from it that have
+  the same column names; `view.linked` marks them so the chip (or an empty selection)
+  clears them together. Plots always show their table's full data, so a selection never
+  feeds back into the plot that made it. Aggregated y values are never filtered on.
+- **Testing note:** Vega starts a box only after the pointer has moved over the plot, as
+  a real mouse does; synthetic events must send a `pointermove` first. The dev build puts
+  each plot's Vega view in `window.__vega` for such checks.
+- **Sample:** `samples/exploration.stb` (Titanic passengers).
+
+## Phase 5: number tiles and text cards (2026-12-01)
+
+- **Number tiles** (calc value menu, Show as number tile) are cards of kind `tile` that
+  point at a calc value and carry their own Number format; they need no computing (the
+  value comes with the calc card's meta) and go with their calc card when it is deleted.
+- **Text cards** hold Markdown, rendered with `marked`. A board file may come from someone
+  else, so raw HTML is shown as text and links and images may only point at web or mail
+  addresses (`markdown.ts`, tested). Double-click to edit; clicking elsewhere saves,
+  Escape discards. Their text is copied into the exported script as comments.
+- **Sample:** the exploration board has a calc card with two tiles and a notes card.
+
+## Phase 6: distributions and Sample tables (2026-12-01)
+
+- **Families** are one table (`formula.FAMILIES`, 17 of them) that writes each family's draw
+  function and its `PDF_`, `CDF_` and `QUANTILE_` functions, and their help. All map to
+  `scipy.stats` in one helper (`frozen`), so the board and exported scripts agree. Every
+  family's draws were checked against its mean. 137 functions are documented now.
+- **Draws exist only in Sample tables** (ADR 0002): a draw function anywhere else is an
+  error that says so. A Sample table (derived, op `sample`) has a seed; its columns run in
+  order on one `numpy` generator, and the exported script runs the same lines with the
+  same seed, so it draws the same numbers (tested).
+- **Bootstrap:** made from a table, a Sample table resamples its rows: plain, stratified
+  (each group keeps its size) or moving blocks. Columns can then add draws to each row.
+- **Rank correlation** (Iman–Conover) is applied as soon as every correlated column
+  exists, so columns computed after them (a sum of two correlated draws) use the
+  reordered values; columns computed before them would not.
+- **Fixed on the way:** the lineage helper crashed on a Sample table's recipe and took the
+  kernel down with it; it now skips recipes whose columns are not ids, and a failure
+  while sending the board is reported instead of ending the kernel.
+- **Sample:** `samples/simulation.stb` (Old Faithful): a resample, correlated draws, a
+  histogram.
+
+## Phase 7: Simulations (2026-12-01)
+
+- **A Simulation** is a derived table (op `simulate`) whose rows are runs. It runs only
+  when asked (Run on the card, the inspector or the menu); its results are saved with the
+  board (`data/<id>/simulation.parquet`) and flagged out of date when its driver, its input
+  tables or its calc cards change (card versions at run time; a loaded board takes them
+  again once it has computed).
+- **Each run** sets its inputs from one driver row (a parameter cell, or a source table
+  swapped for a resample seeded with seed + replicate), recomputes only the nodes between
+  inputs and outputs (`simulation.plan`), optionally runs a saved solver setup without
+  recording edits (`solver.run(log=False)`), and records the output calc values. Input
+  tables and the solver's tables are restored afterwards, and the solver's tables are
+  reset before each run, so runs do not depend on each other.
+- **Stop** reaches the kernel while it is busy: the reader thread looks at each message as
+  it arrives (`Kernel.peek`) and sets a flag the run checks between runs; the runs done
+  are kept, marked partial. This is the first way to interrupt a long computation.
+- **Export** (ADR 0003): the steps between inputs and outputs become `def model_<name>(…)`;
+  tables it changes are default arguments copied on entry, so runs never leak into the
+  script's own tables; a loop over the driver rows builds the results. Same seeds, same
+  numbers (tested). A solver step is not exported: the script says where it ran.
+- **Sample:** the simulation board has a 500-resample bootstrap of the mean wait and the
+  median eruption, with a histogram.
+
+## Phase 8: fitting distributions (2026-12-01)
+
+- **Fit distributions…** (table menu, or a number column's header menu) makes a fit table
+  (derived, op `fit`, run by the `fit_table` helper so the script makes the same table) and
+  two plots: the histogram with the best three densities, and a Q–Q plot of the best
+  family; the plot inspector picks the fitted column. With groups, the plots show the first
+  group.
+- **Fits are maximum likelihood** (scipy `fit` with the location fixed at 0 for gamma and
+  Weibull, closed forms where they exist), except the negative binomial (method of
+  moments). PERT, truncated normal, Student's t, chi-squared and binomial are not offered:
+  they need fixed bounds or counts the data cannot give. Families that cannot describe the
+  values say why ("needs values above 0"). The Kolmogorov–Smirnov p-value is approximate,
+  since the parameters come from the same data.
+- **Use in a Sample table** (a fit row's menu) copies the draw formula, numbers and all,
+  into a new or existing Sample table; it is not linked to the fit.
+- **Sample:** the simulation board fits eruption length and waiting time per kind of
+  eruption; long eruptions follow a Weibull well (KS p 0.88), while all eruptions together
+  (bimodal) fit no single family.
+## Fitting gaps from the particle size sample (2026-12-10)
+
+Solving a curve-fitting assignment in the app showed five gaps; all are closed.
+- **Note card**, merged into dev's text card when this branch joined dev (one card
+  kind, `text`, with this branch's editor, renderer and limits) (Markdown, rendered with `marked`; raw HTML escaped, link and image
+  targets allow-listed in `markdown.ts`).
+- **Log plot axes**, dropping values ≤ 0 in the kernel so Vega-Lite never sees them.
+- **Calc-table column groups** instead of one node per calc table, so parameters and the
+  fit error can share a table.
+- **Solver split by row**: probing each variable cell once costs one recompute per cell,
+  far less than a joint search. With it, five single-curve fits take 1.4 s instead of
+  8 s, and five 9-parameter mixtures in one calc table solve in about 85 s. Recompute
+  during the search is row-aware: a formula column that reads one row of a variable
+  table is recomputed only when that row's values change.
+- **Constraints per part**, so constraints no longer switch the split off. L-BFGS-B now
+  restarts from its own result (up to 5 times) while it still improves, because a split
+  part sometimes stopped early.
+- A new card created off screen is now brought into view once it reaches the board (its
+  selection used to arrive first, so the board did not pan to it).
+
 ## Known gaps
 
-- No interrupt for long computations; a runaway formula blocks the kernel until it ends.
+- No interrupt for long computations other than Simulations (stopped between runs); a
+  runaway formula blocks the kernel until it ends.
+- A Simulation that runs the solver exports without the solver step.
 - Undo history is lost when a board is reopened (by design for now).
 - Plots of more than 20,000 points are sampled; aggregated marks are computed exactly.
 - Only Linux was built and tested.

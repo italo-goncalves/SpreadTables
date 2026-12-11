@@ -1,11 +1,15 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
-import { reshape } from "../actions";
+import { Fragment, ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { NumberField } from "./NumberField";
+import { reloadTable, reshape } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { card as getCard, cmd, useStore } from "../store";
-import type { CalcMeta, PlotMeta, TableMeta } from "../types";
+import { DEFAULT_PREFS, usePrefs } from "../prefs";
+import type { CalcMeta, PlotMeta, TableMeta, TextMeta } from "../types";
 import { I } from "./icons";
 import { basename } from "../paths";
+import { quoteColumn } from "../formula/lexer";
+import { runSimulation, stopRuns } from "../dialogs/Simulation";
 
 function fmt(v: unknown) {
   if (v === null || v === undefined) return "—";
@@ -39,6 +43,150 @@ function recipeSummary(t: TableMeta) {
     default:
       return [];
   }
+}
+
+const cleanAt = (t: TableMeta, col: string, tab?: "tidy" | "similar" | "regroup" | "split" | "merge") =>
+  useStore.setState({ dialog: { kind: "clean", card: t.id, col, tab } });
+
+/** What looks wrong in a column, each with the cleaning action that fixes it. */
+function Profile({ t, colId }: { t: TableMeta; colId: string }) {
+  const [p, setP] = useState<any>(null);
+  useEffect(() => {
+    kernel.call("column_profile", { card: t.id, col: colId }).then(setP).catch(() => setP(null));
+  }, [t.id, t.version, colId]);
+  if (!p) return null;
+  const name = t.columns.find((c) => c.id === colId)?.name ?? "";
+  const items: { text: React.ReactNode; action?: [string, () => void] }[] = [];
+  if (p.empty) items.push({ text: `${p.empty.toLocaleString()} empty of ${p.rows.toLocaleString()}` });
+  if (p.numbers && p.numbers.share < 1)
+    items.push({ text: <>Mostly numbers; {p.numbers.not_count} are not: <span className="mono">{p.numbers.not.join(", ")}</span></> });
+  if (p.numbers)
+    items.push({
+      text: `Numbers stored as text${p.numbers.comma ? ` (${p.numbers.comma} with a decimal comma)` : ""}`,
+      action: ["Convert", () => cmd("clean_column", { card: t.id, col: colId, text: `=NUMBER(REPLACE(${quoteColumn(name)}, ",", "."))` })],
+    });
+  if (p.spaces) items.push({ text: `${p.spaces} with extra spaces`, action: ["Tidy…", () => cleanAt(t, colId, "tidy")] });
+  if (p.similar_groups) items.push({ text: `${p.similar_groups} groups of values that differ only in case, accents or spaces`, action: ["Similar values…", () => cleanAt(t, colId, "similar")] });
+  if (p.rare && p.unique > 12 && p.rare.small > 3)
+    items.push({ text: `${p.unique} categories; ${p.rare.once} appear once`, action: ["Regroup…", () => cleanAt(t, colId, "regroup")] });
+  if (p.patterns?.rare?.length)
+    items.push({ text: <>Unusual shapes: {p.patterns.rare.map(([k, n]: [string, number]) => <span key={k} className="mono">{JSON.stringify(k)} ({n}) </span>)}</> });
+  if (p.lengths) items.push({ text: <>Unusual lengths: <span className="mono">{p.lengths.odd.join(", ")}</span></> });
+  if (p.outliers && p.outliers.low + p.outliers.high)
+    items.push({
+      text: (
+        <>
+          {p.outliers.low + p.outliers.high} outside the usual range ({fmt(p.outliers.fences[0])} to {fmt(p.outliers.fences[1])}):{" "}
+          <span className="mono">{p.outliers.examples.map(fmt).join(", ")}</span>
+        </>
+      ),
+    });
+  if (p.uncovered?.values.length)
+    items.push({
+      text: (
+        <>
+          {p.uncovered.values.length} not in <span className="tk-board">{p.uncovered.map_name}</span>: <span className="mono">{p.uncovered.values.slice(0, 8).join(", ")}</span>
+        </>
+      ),
+      action: ["Add to mapping", () => cmd("add_to_mapping", { card: p.uncovered.map, values: p.uncovered.values })],
+    });
+  return (
+    <div className="profile">
+      <div className="profile-head">
+        Profile
+        <button className="link-btn" onClick={() => cleanAt(t, colId)}>
+          Clean…
+        </button>
+      </div>
+      {items.length === 0 && <div className="muted small">Nothing unusual.</div>}
+      {items.map((it, i) => (
+        <div key={i} className="profile-item small">
+          <span>{it.text}</span>
+          {it.action && (
+            <button className="link-btn" onClick={it.action[1]}>
+              {it.action[0]}
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A Cleaned table's steps: what each changed, switch on or off, reorder, delete. */
+function CleanSteps({ t }: { t: TableMeta }) {
+  const steps = t.clean ?? [];
+  const [edit, setEdit] = useState<number | null>(null);
+  const [text, setText] = useState("");
+  const src = getCard(t.origin.recipe?.inputs[0]);
+  return (
+    <div className="insp-sec">
+      <h4>Cleaning steps</h4>
+      <div className="muted small" style={{ marginBottom: 8 }}>
+        Applied in order to a copy of {src?.name ?? "the source"}, which keeps its original values.
+      </div>
+      {steps.length === 0 && <div className="muted small">No steps yet. Clean a column (header menu › Clean…) to add one.</div>}
+      {steps.map((st, i) => (
+        <div key={i} className={`clean-step${st.enabled ? "" : " off"}`}>
+          <div className="clean-step-head">
+            <input type="checkbox" checked={st.enabled} title="Switch this step on or off" onChange={(e) => cmd("edit_clean_step", { card: t.id, index: i, enabled: e.target.checked })} />
+            <span className="small">
+              {st.kind === "column" ? (
+                <>
+                  <span className="tk-column mono">[{st.name}]</span> {st.replace ? "replaced" : "added"}
+                  {st.changed != null && ` · ${st.changed.toLocaleString()} value${st.changed === 1 ? "" : "s"} changed`}
+                </>
+              ) : (
+                <>
+                  {st.what === "near_duplicates" ? "Near-duplicate rows removed" : st.keep === "bad" ? "Only rows breaking a rule" : "Rows breaking a rule removed"}
+                  {st.removed != null && ` · ${st.removed.toLocaleString()} row${st.removed === 1 ? "" : "s"}`}
+                </>
+              )}
+            </span>
+            <span className="spacer" />
+            <button className="btn icon" title="Earlier" disabled={i === 0} onClick={() => cmd("move_clean_step", { card: t.id, index: i, to: i - 1 })}>
+              ↑
+            </button>
+            <button className="btn icon" title="Later" disabled={i === steps.length - 1} onClick={() => cmd("move_clean_step", { card: t.id, index: i, to: i + 1 })}>
+              ↓
+            </button>
+            <button className="btn icon" title="Delete this step" onClick={() => cmd("delete_clean_step", { card: t.id, index: i })}>
+              <I.close />
+            </button>
+          </div>
+          {st.kind === "column" &&
+            (edit === i ? (
+              <FormulaInput
+                value={text}
+                onChange={setText}
+                card={t.id}
+                compact
+                autoFocus
+                submitOnBlur
+                onCancel={() => setEdit(null)}
+                onSubmit={() => {
+                  setEdit(null);
+                  if (text !== st.text) cmd("edit_clean_step", { card: t.id, index: i, text });
+                }}
+              />
+            ) : (
+              <div
+                className="mono small muted"
+                style={{ cursor: "text", wordBreak: "break-all" }}
+                title="Click to edit"
+                onClick={() => {
+                  setText(st.text ?? "");
+                  setEdit(i);
+                }}
+              >
+                {st.text}
+              </div>
+            ))}
+          {st.error && <div className="fx-msg err">⚠ {st.error}</div>}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function ColumnSection({ t, colId }: { t: TableMeta; colId: string }) {
@@ -171,6 +319,7 @@ function ColumnSection({ t, colId }: { t: TableMeta; colId: string }) {
           <I.filter /> Filter
         </button>
       </div>
+      <Profile t={t} colId={c.id} />
     </div>
   );
 }
@@ -305,7 +454,12 @@ function TableInspector({ t }: { t: TableMeta }) {
               {t.frozen && " · frozen"}
             </>
           ) : t.origin.file ? (
-            <span title={t.origin.file}>source · {basename(t.origin.file)}</span>
+            <>
+              <span title={t.origin.file}>source · {basename(t.origin.file)}</span>{" "}
+              <button className="link-btn" title="Read the file again; edits that still fit are kept" onClick={() => reloadTable(t.id)}>
+                Reload
+              </button>
+            </>
           ) : (
             "source table"
           )}
@@ -315,13 +469,74 @@ function TableInspector({ t }: { t: TableMeta }) {
       </div>
       {selCol?.card === t.id && <ColumnSection t={t} colId={selCol.col} />}
       {t.calc && <CalcTableSection t={t} />}
+      {t.origin.recipe?.op === "clean" && <CleanSteps t={t} />}
+      {t.simulation && (
+        <div className="insp-sec">
+          <h4>
+            Simulation
+            <button className="btn outline" onClick={() => useStore.setState({ dialog: { kind: "simulation", card: t.id } })}>
+              Edit
+            </button>
+          </h4>
+          <div className="small muted" style={{ marginBottom: 6 }}>
+            One run per row of {getCard(t.origin.recipe?.inputs[0])?.name}; sets{" "}
+            {t.simulation.set.map((s) => (s.kind === "cell" ? `${getCard(s.card)?.name}[${(getCard(s.card) as TableMeta | undefined)?.columns.find((c) => c.id === s.col)?.name}] from ${s.from}` : `a resample of ${getCard(s.card)?.name}`)).join(", ")}
+            ; records {t.simulation.outputs.join(", ")}
+            {t.simulation.solver && ", after running the solver"}.
+          </div>
+          {t.simulation.last ? (
+            <div className={`small${t.simulation.stale ? " fx-msg err" : ""}`}>
+              {t.simulation.stale && "⚠ The board changed since this run. "}
+              {t.simulation.last.runs.toLocaleString()} of {t.simulation.last.of.toLocaleString()} runs{t.simulation.last.partial && " (stopped)"}, {t.simulation.last.seconds} s, {t.simulation.last.when}.
+            </div>
+          ) : (
+            <div className="small muted">Not run yet.</div>
+          )}
+          <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+            <button className="btn primary" onClick={() => runSimulation(t.id)}>
+              ▶ Run
+            </button>
+            <button className="btn outline" onClick={stopRuns} title="Stop after the current run; the runs done are kept">
+              ■ Stop
+            </button>
+          </div>
+        </div>
+      )}
+      {t.sample && (
+        <div className="insp-sec">
+          <h4>
+            Sample table
+            <button className="btn outline" onClick={() => useStore.setState({ dialog: { kind: "sample", card: t.id } })}>
+              Edit
+            </button>
+          </h4>
+          <div className="small muted" style={{ marginBottom: 6 }}>
+            {t.sample.resample
+              ? `A bootstrap resample (${t.sample.resample.mode === "strata" ? `within groups of ${t.sample.resample.by}` : t.sample.resample.mode === "block" ? `runs of ${t.sample.resample.block} rows` : "any row"})`
+              : `${t.sample.n.toLocaleString()} rows of draws`}
+            , seed {t.sample.seed}
+            {t.sample.corr && `, rank correlation between ${t.sample.corr.cols.join(", ")}`}.
+          </div>
+          {t.sample.columns.map((c) => (
+            <div key={c.name} className="small" style={{ marginBottom: 4 }}>
+              <span className="tk-column mono">[{c.name}]</span> <span className="mono muted">{c.text}</span>
+              {c.error && <div className="fx-msg err">{c.error}</div>}
+            </div>
+          ))}
+          <button className="btn outline" style={{ marginTop: 6 }} onClick={() => cmd("redraw", { card: t.id })}>
+            ⟳ Redraw with a new seed
+          </button>
+        </div>
+      )}
       {t.derived && (
         <div className="insp-sec">
           <h4>
             Recipe
-            <button className="btn outline" onClick={() => reshape(String(t.origin.recipe!.op), t.origin.recipe!.inputs[0], t.id)}>
-              Edit
-            </button>
+            {t.origin.recipe?.op !== "clean" && (
+              <button className="btn outline" onClick={() => reshape(String(t.origin.recipe!.op), t.origin.recipe!.inputs[0], t.id)}>
+                Edit
+              </button>
+            )}
           </h4>
           <div className="kv">
             {recipeSummary(t).map(([k, v]) => (
@@ -382,7 +597,7 @@ function TableInspector({ t }: { t: TableMeta }) {
               {r.kind === "topn" && ` ${r.bottom ? "bottom" : "top"} ${r.n}`}
               {r.kind === "formula" && <span className="mono"> {r.text}</span>}
             </span>
-            <button className="btn icon" style={{ marginLeft: "auto" }} onClick={() => cmd("remove_conditional_format", { card: t.id, rule: r.id })}>
+            <button className="btn icon" style={{ marginLeft: "auto" }} title="Remove this format (Ctrl Z brings it back)" aria-label="Remove format" onClick={() => cmd("remove_conditional_format", { card: t.id, rule: r.id })}>
               <I.close />
             </button>
           </div>
@@ -414,6 +629,7 @@ function PlotInspector({ p }: { p: PlotMeta }) {
   const helloMarks = useStore((s) => s.hello?.marks);
   const marks = helloMarks ?? DEFAULT_MARKS;
   const set = (spec: Partial<PlotMeta["spec"]>) => cmd("edit_plot", { card: p.id, spec });
+  const isNum = (id: string | null) => !!id && ["int", "float"].includes(t?.columns.find((c) => c.id === id)?.kind ?? "");
   const sel = (v: string | null, on: (v: string | null) => void, none = true) => (
     <select className="input" value={v ?? ""} onChange={(e) => on(e.target.value || null)}>
       {none && <option value="">—</option>}
@@ -424,6 +640,33 @@ function PlotInspector({ p }: { p: PlotMeta }) {
       ))}
     </select>
   );
+  if (p.spec.mark === "fit" || p.spec.mark === "qq") {
+    // a fit table's plot: which fitted column, and which view
+    const src = getCard(t?.origin.recipe?.inputs[0]) as TableMeta | undefined;
+    const fitted = ((t?.origin.recipe?.cols as string[] | undefined) ?? []).map((id) => src?.columns.find((c) => c.id === id)?.name).filter(Boolean) as string[];
+    const spec = p.spec as PlotMeta["spec"] & { fitcol?: string };
+    return (
+      <div className="insp-sec">
+        <h4>Fitted distributions</h4>
+        <div className="field">
+          <label>Column</label>
+          <select className="input" value={spec.fitcol ?? fitted[0] ?? ""} onChange={(e) => set({ fitcol: e.target.value } as any)}>
+            {fitted.map((n) => (
+              <option key={n}>{n}</option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label>Show</label>
+          <select className="input" value={p.spec.mark} onChange={(e) => set({ mark: e.target.value })}>
+            <option value="fit">histogram with the best three densities</option>
+            <option value="qq">Q–Q plot of the best family</option>
+          </select>
+        </div>
+        {t?.origin.recipe?.by ? <div className="muted small">With groups, the plot shows the first group.</div> : null}
+      </div>
+    );
+  }
   return (
     <>
       <div className="insp-head">
@@ -510,13 +753,51 @@ function PlotInspector({ p }: { p: PlotMeta }) {
             </select>
           </div>
         )}
+        {["point", "line", "area"].includes(p.spec.mark) && (
+          <div className="field">
+            <label>logarithmic axes (values ≤ 0 are left off)</label>
+            <div className="colpick">
+              <button className={p.spec.xlog ? "on" : ""} disabled={!isNum(p.spec.x)} title={isNum(p.spec.x) ? undefined : "x is not a number column"} onClick={() => set({ xlog: !p.spec.xlog })}>
+                log x
+              </button>
+              <button className={p.spec.ylog ? "on" : ""} disabled={!p.spec.y.some(isNum)} title={p.spec.y.some(isNum) ? undefined : "choose a number column for y"} onClick={() => set({ ylog: !p.spec.ylog })}>
+                log y
+              </button>
+            </div>
+          </div>
+        )}
         {p.spec.mark === "histogram" && (
           <div className="field">
             <label>bins</label>
-            <input className="input" type="number" min={2} max={200} value={p.spec.bins} onChange={(e) => set({ bins: Number(e.target.value) })} />
+            <NumberField value={p.spec.bins} min={2} max={200} integer onChange={(v) => set({ bins: v })} />
           </div>
         )}
         <div className="muted small">Hover a series to see the columns it comes from highlighted in the table.</div>
+      </div>
+    </>
+  );
+}
+
+function TextInspector({ c }: { c: TextMeta }) {
+  const [text, setText] = useState(c.text);
+  useEffect(() => setText(c.text), [c.text]);
+  const save = () => text !== c.text && cmd("edit_text", { card: c.id, text });
+  return (
+    <>
+      <div className="insp-head">
+        <h3>{c.name}</h3>
+        <div className="sub">text · Markdown</div>
+      </div>
+      <div className="insp-sec">
+        <div className="field">
+          <label>Text</label>
+          <textarea className="input text-source" value={text} spellCheck onChange={(e) => setText(e.target.value)} onBlur={save}
+            onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) save(); }} />
+        </div>
+        <div className="muted small" style={{ lineHeight: 1.6 }}>
+          Headings <code>#</code>, lists <code>*</code>, <code>**bold**</code>, <code>*italic*</code>, <code>`code`</code>, tables and links.
+          Double-click the card on the board to edit it there. Ctrl Enter saves.
+        </div>
       </div>
     </>
   );
@@ -551,6 +832,75 @@ function CalcInspector({ c }: { c: CalcMeta }) {
   );
 }
 
+const PANEL_MIN = 260;
+const PANEL_MAX = 1600; // CSS also holds it to 60% of the window
+
+/** The side panel, with a handle on its left edge to change its width: drag it, use the
+ *  arrow keys on it, or double-click it for the default width. The width is remembered. */
+function SidePanel({ children, onKeyDown }: { children: ReactNode; onKeyDown?: (e: React.KeyboardEvent) => void }) {
+  const width = usePrefs((s) => s.inspectorWidth);
+  const setPref = usePrefs((s) => s.setPref);
+  const panel = useRef<HTMLElement>(null);
+  const clamp = (w: number) => Math.round(Math.min(PANEL_MAX, Math.max(PANEL_MIN, w)));
+  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = panel.current;
+    if (!el || e.button !== 0) return;
+    e.preventDefault();
+    const handle = e.currentTarget;
+    handle.setPointerCapture(e.pointerId);
+    // pointer positions are in screen pixels; the panel's width is in CSS pixels
+    const scale = el.getBoundingClientRect().width / el.offsetWidth || 1;
+    const x0 = e.clientX;
+    const w0 = el.offsetWidth;
+    let w = w0;
+    document.body.classList.add("resizing-panel");
+    // the width goes straight to the element while dragging; the preference is saved once
+    const move = (ev: PointerEvent) => {
+      w = clamp(w0 + (x0 - ev.clientX) / scale);
+      el.style.width = `${w}px`;
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      document.body.classList.remove("resizing-panel");
+      setPref("inspectorWidth", Math.min(w, el.offsetWidth));
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  };
+  const onHandleKey = (e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 64 : 16;
+    const now = panel.current?.offsetWidth ?? width;
+    if (e.key === "ArrowLeft") setPref("inspectorWidth", clamp(now + step));
+    else if (e.key === "ArrowRight") setPref("inspectorWidth", clamp(now - step));
+    else if (e.key === "Home") setPref("inspectorWidth", DEFAULT_PREFS.inspectorWidth);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  return (
+    <aside className="inspector" ref={panel} style={{ width }} onKeyDown={onKeyDown}>
+      <div
+        className="insp-resize"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Side panel width"
+        aria-valuenow={width}
+        aria-valuemin={PANEL_MIN}
+        aria-valuemax={PANEL_MAX}
+        tabIndex={0}
+        title="Drag to resize. Double-click for the default width."
+        onPointerDown={startDrag}
+        onDoubleClick={() => setPref("inspectorWidth", DEFAULT_PREFS.inspectorWidth)}
+        onKeyDown={onHandleKey}
+      />
+      <div className="insp-body">{children}</div>
+    </aside>
+  );
+}
+
 export function Inspector() {
   const selected = useStore((s) => s.selected);
   const c = useStore((s) => s.board.cards.find((x) => x.id === s.selected));
@@ -558,7 +908,7 @@ export function Inspector() {
   if (!selected || !c) {
     const nt = board.cards.filter((x) => x.kind === "table").length;
     return (
-      <aside className="inspector">
+      <SidePanel>
         <div className="insp-head">
           <h3>Board</h3>
           <div className="sub">
@@ -578,6 +928,8 @@ export function Inspector() {
             <span>Save the board</span>
             <span className="k">Ctrl D</span>
             <span>Fill down</span>
+            <span className="k">Shift click</span>
+            <span>Pick several cards to move together</span>
             <span className="k">Shift F</span>
             <span>Fit the board</span>
             <span className="k">Ctrl scroll</span>
@@ -589,20 +941,21 @@ export function Inspector() {
         <div className="insp-sec small muted" style={{ lineHeight: 1.6 }}>
           Select a card to see its recipe, formulas, formats and change log. Click a column header to inspect the column.
         </div>
-      </aside>
+      </SidePanel>
     );
   }
   return (
-    <aside className="inspector" onKeyDown={(e) => e.stopPropagation()}>
+    <SidePanel onKeyDown={(e) => e.stopPropagation()}>
       {c.kind === "table" && <TableInspector t={c} />}
       {c.kind === "plot" && <PlotInspector p={c} />}
       {c.kind === "calc" && <CalcInspector c={c} />}
+      {c.kind === "text" && <TextInspector c={c} />}
       {c.error && (
         <div className="insp-sec">
           <h4>Error</h4>
           <div className="fx-msg err">{c.error}</div>
         </div>
       )}
-    </aside>
+    </SidePanel>
   );
 }

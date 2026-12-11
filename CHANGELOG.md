@@ -2,6 +2,53 @@
 
 Releases are tags on `main`; installers are attached to each GitHub release.
 
+## v0.2.0 (2026-12-11)
+
+### Added
+- **Number formats and validation:** a format bar for selected columns (decimals, percent,
+  thousands, scientific, a unit, the column type) and validation rules (allowed values, a
+  range, required) checked on typing, pasting and fill down.
+- **Reload** a source table from its file, keeping the edits that still fit.
+- **Cleaning:** a column profile that points at problems and the fix for each, Similar
+  values with Mapping tables, and Cleaned tables of steps that can be switched off,
+  reordered and deleted. New functions SQUISH, UNACCENT, PROPER, REGEXREPLACE, NUMBER,
+  LUMP and LUMPMIN.
+- **Exploration:** number ranges and date periods as group-by and pivot keys, drill-down
+  from a summary row to its source rows, and plot selections that filter linked tables.
+- **Number tiles** that show a calc value large on the board, and **text cards** of notes
+  in Markdown (raw HTML shown as text, links only to web or mail addresses).
+- **Distributions:** density, cumulative and quantile functions for 17 families; Sample
+  tables with seeded draws, bootstrap resamples and imposed rank correlation.
+- **Simulations:** Monte Carlo runs, sweeps and bootstraps of part of the board, one result
+  row per run, exported as a function and a loop.
+- **Fitting distributions** to columns by maximum likelihood, ranked by AIC, with a
+  Kolmogorov-Smirnov test, density and Q-Q plots.
+- **Log plot axes**, calc-table formula columns grouped by their references, and a solver
+  that splits a sum objective into independent parts.
+- **Stop** for long runs: the status bar shows a running solver, simulation or import after
+  a second, with its time and a Stop button. A stopped solver keeps the best values found;
+  a stopped import adds no table.
+- **Board:** a magnet button under the zoom controls turns grid snapping on and off, and a
+  resized card's edges end on grid lines. Shift+click picks several cards to move together.
+- **Restart kernel** button in the status bar when the kernel stops (desktop app).
+- Samples: penguins, a messy copy for cleaning, Titanic, Old Faithful, exploration,
+  simulation and particle size distribution boards.
+
+### Changed
+- Formula boxes grow with their text up to 10 lines, then scroll; the pandas translation is
+  gone, and an error has a "Show where" link. Formula dialogs are wider.
+- The side panel can be resized from its left edge; the width is remembered.
+- Dialogs take the keyboard focus, keep Tab inside, close on Esc, confirm with Enter, and
+  give focus back when closed. A drag that ends outside a dialog no longer closes it.
+- Number fields accept a decimal comma (`2,5`), can be cleared and retyped, and show units.
+- Error notices stay until dismissed; notices pause while the pointer is on them.
+- Menus work with the arrow keys; focused controls show a visible ring.
+- The toolbar drops its labels when the interface size makes it too narrow, not only in
+  narrow windows.
+
+### Fixed
+- Closing the import dialog while a file was read no longer adds the table afterwards.
+
 ## v0.1.3 (2026-12-01)
 
 ### Added

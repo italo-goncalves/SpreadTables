@@ -10,11 +10,14 @@ import pandas as pd
 
 def flat_columns(df):
     """Flatten multi-level column labels to text: ('sales', 2024) -> 'sales · 2024'."""
+    def text(p):
+        return str(int(p)) if isinstance(p, float) and p.is_integer() else str(p)
+
     def label(c):
         if isinstance(c, tuple):
-            parts = [str(p) for p in c if str(p) != ""]
+            parts = [text(p) for p in c if str(p) != ""]
             return " · ".join(parts)
-        return str(c)
+        return text(c)
     out = df.copy()
     out.columns = [label(c) for c in df.columns]
     return out
@@ -129,7 +132,337 @@ def cell(df, key_col, key, col):
     return hit.iloc[0] if len(hit) else pd.NA
 
 
+def unaccent(x):
+    """Text without accents (é -> e), other characters kept; a column or one value."""
+    import unicodedata
+
+    def one(v):
+        if not isinstance(v, str):
+            return v
+        return "".join(ch for ch in unicodedata.normalize("NFKD", v) if not unicodedata.combining(ch))
+    return x.map(one) if isinstance(x, pd.Series) else one(x)
+
+
+def number(x):
+    """Text read as a number, missing where it is not one; a column or one value."""
+    if isinstance(x, pd.Series):
+        return pd.to_numeric(x.astype("str").str.strip().where(x.notna()), errors="coerce")
+    try:
+        return float(str(x).strip())
+    except (TypeError, ValueError):
+        return pd.NA
+
+
+def re_sub(x, pattern, replacement):
+    """Regular-expression replace on a column or one value."""
+    import re
+    if isinstance(x, pd.Series):
+        return x.str.replace(pattern, replacement, regex=True)
+    return x if not isinstance(x, str) else re.sub(pattern, replacement, x)
+
+
+def lump(s, keep, other="Other"):
+    """Categories outside the `keep` most frequent (keep >= 1), or under that share of the rows
+    (0 < keep < 1), become `other`; missing values stay missing."""
+    counts = s.value_counts(dropna=True)
+    if keep >= 1:
+        kept = counts.index[: int(keep)]
+    else:
+        kept = counts.index[counts / max(1, s.notna().sum()) >= keep]
+    return s.where(s.isna() | s.isin(kept), other)
+
+
+def lump_min(s, n, other="Other"):
+    """Categories with fewer than n rows become `other`; missing values stay missing."""
+    counts = s.value_counts(dropna=True)
+    return s.where(s.isna() | s.isin(counts.index[counts >= n]), other)
+
+
+def near_duplicates(df, cols):
+    """True for each row that repeats an earlier row in these columns once text is compared
+    without case, accents, punctuation or extra spaces."""
+    import re
+    import unicodedata
+
+    def key(v):
+        if not isinstance(v, str):
+            return v
+        v = "".join(ch for ch in unicodedata.normalize("NFKD", v) if not unicodedata.combining(ch))
+        return re.sub(r"[\W_]+", " ", v.lower()).strip()
+    folded = pd.DataFrame({c: df[c].map(key) if df[c].dtype == object or pd.api.types.is_string_dtype(df[c])
+                           else df[c] for c in cols})
+    return folded.duplicated(keep="first")
+
+
+def breaks_rules(df, rules):
+    """True for each row with a value its column's validation rule does not allow. rules:
+    {column: {"values": [...], "min": x, "max": y, "required": bool}}."""
+    bad = pd.Series(False, index=df.index)
+    for col, r in rules.items():
+        s = df[col]
+        empty = s.isna() | (s.astype("str").str.strip() == "")
+        if r.get("required"):
+            bad |= empty
+        if r.get("values") is not None:
+            allowed = {str(v).strip().lower() for v in r["values"]}
+            bad |= ~empty & ~s.astype("str").str.strip().str.lower().isin(allowed)
+        if r.get("min") is not None or r.get("max") is not None:
+            x = pd.to_datetime(s, errors="coerce") if pd.api.types.is_datetime64_any_dtype(s) else \
+                pd.to_numeric(s, errors="coerce")
+            lo = pd.Timestamp(r["min"]) if r.get("min") is not None and pd.api.types.is_datetime64_any_dtype(s) else r.get("min")
+            hi = pd.Timestamp(r["max"]) if r.get("max") is not None and pd.api.types.is_datetime64_any_dtype(s) else r.get("max")
+            if lo is not None:
+                bad |= (x < lo).fillna(False)
+            if hi is not None:
+                bad |= (x > hi).fillna(False)
+    return bad
+
+
+def nice_width(s, count):
+    """A round bin width (1, 2, 2.5 or 5 times a power of ten) giving about `count` bins."""
+    import math
+    lo, hi = float(s.min()), float(s.max())
+    raw = (hi - lo) / max(1, count) if hi > lo else 1.0
+    p = 10 ** math.floor(math.log10(raw))
+    return next(m * p for m in (1, 2, 2.5, 5, 10) if m * p >= raw)
+
+
+PERIODS = {"day": "D", "week": "W", "month": "M", "quarter": "Q", "year": "Y"}
+
+
+def bin_start(s, width=None, period=None):
+    """The start of each value's bin: numbers in ranges of `width` (multiples of it), dates
+    by day, week, month, quarter or year."""
+    if period:
+        return pd.to_datetime(s).dt.to_period(PERIODS[period]).dt.start_time
+    return np.floor(s / width) * width
+
+
+def frozen(family, *p):
+    """A scipy.stats distribution from SpreadTables' parameters (see docs/functions.md)."""
+    import numpy as np
+    from scipy import stats
+    if family == "normal":
+        return stats.norm(loc=p[0], scale=p[1])
+    if family == "lognormal":            # mean and standard deviation of the logarithm
+        return stats.lognorm(s=p[1], scale=np.exp(p[0]))
+    if family == "uniform":
+        return stats.uniform(loc=p[0], scale=np.subtract(p[1], p[0]))
+    if family == "triangular":           # low, mode, high
+        width = np.subtract(p[2], p[0])
+        return stats.triang(c=np.divide(np.subtract(p[1], p[0]), width), loc=p[0], scale=width)
+    if family == "pert":                 # low, mode, high
+        width = np.subtract(p[2], p[0])
+        a = 1 + 4 * np.divide(np.subtract(p[1], p[0]), width)
+        b = 1 + 4 * np.divide(np.subtract(p[2], p[1]), width)
+        return stats.beta(a, b, loc=p[0], scale=width)
+    if family == "truncnormal":          # mean, sd, low, high
+        return stats.truncnorm(np.divide(np.subtract(p[2], p[0]), p[1]), np.divide(np.subtract(p[3], p[0]), p[1]),
+                               loc=p[0], scale=p[1])
+    if family == "beta":
+        return stats.beta(p[0], p[1])
+    if family == "gamma":                # shape, scale
+        return stats.gamma(p[0], scale=p[1])
+    if family == "exponential":          # rate
+        return stats.expon(scale=np.divide(1.0, p[0]))
+    if family == "weibull":              # shape, scale
+        return stats.weibull_min(p[0], scale=p[1])
+    if family == "student_t":
+        return stats.t(p[0])
+    if family == "chisq":
+        return stats.chi2(p[0])
+    if family == "poisson":
+        return stats.poisson(p[0])
+    if family == "binomial":             # trials, probability
+        return stats.binom(p[0], p[1])
+    if family == "negbinomial":          # successes wanted, probability: failures before them
+        return stats.nbinom(p[0], p[1])
+    if family == "geometric":            # trials up to and including the first success
+        return stats.geom(p[0])
+    if family == "bernoulli":
+        return stats.bernoulli(p[0])
+    raise ValueError(f"Unknown distribution {family}.")
+
+
+def _like(x, values):
+    """scipy's result shaped like x: a column keeps x's rows, a single value stays one."""
+    if isinstance(x, pd.Series):
+        return pd.Series(values, index=x.index)
+    return values.item() if hasattr(values, "item") and np.ndim(values) == 0 else values
+
+
+def dist_pdf(family, x, *p):
+    """Density (probability, for counts) of x."""
+    d = frozen(family, *p)
+    v = np.asarray(x, dtype="float64")
+    return _like(x, d.pmf(v) if hasattr(d.dist, "pmf") else d.pdf(v))
+
+
+def dist_cdf(family, x, *p):
+    """Probability of a value at most x."""
+    return _like(x, frozen(family, *p).cdf(np.asarray(x, dtype="float64")))
+
+
+def dist_quantile(family, q, *p):
+    """The value below which a fraction q of the distribution lies."""
+    return _like(q, frozen(family, *p).ppf(np.asarray(q, dtype="float64")))
+
+
+def draw(rng, family, n, *p):
+    """n random draws (a Sample table's column), from the board's seeded generator."""
+    return frozen(family, *[np.asarray(x) if isinstance(x, pd.Series) else x for x in p]).rvs(size=n, random_state=rng)
+
+
+def draw_choice(rng, n, values, weights=None):
+    """n draws among values, with weights (normalised) or equally likely."""
+    values = np.asarray(values, dtype=object)
+    if weights is not None:
+        w = np.asarray(weights, dtype="float64")
+        weights = w / w.sum()
+    return rng.choice(values, size=n, p=weights)
+
+
+def resample_rows(df, n, rng, by=None, block=None):
+    """Rows drawn with replacement (a bootstrap resample): n of them; with `by`, each group
+    keeps its size and draws only its own rows; with `block`, runs of `block` consecutive
+    rows (a moving-block bootstrap, for ordered data)."""
+    if by is not None:
+        parts = [g.iloc[rng.integers(0, len(g), size=len(g))] for _, g in df.groupby(by, dropna=False, sort=False)]
+        return pd.concat(parts).reset_index(drop=True)
+    if block:
+        block = max(1, min(int(block), len(df)))
+        starts = rng.integers(0, len(df) - block + 1, size=-(-n // block))
+        pos = np.concatenate([np.arange(s, s + block) for s in starts])[:n]
+        return df.iloc[pos].reset_index(drop=True)
+    return df.iloc[rng.integers(0, len(df), size=n)].reset_index(drop=True)
+
+
+def iman_conover(df, cols, corr, rng):
+    """Reorder these columns so their rank correlation is close to `corr`, each keeping its own
+    values (Iman and Conover, 1982)."""
+    from scipy import stats
+    n, k = len(df), len(cols)
+    c = np.asarray(corr, dtype="float64")
+    scores = stats.norm.ppf(np.arange(1, n + 1) / (n + 1))
+    m = np.column_stack([rng.permutation(scores) for _ in range(k)])
+    e = np.corrcoef(m, rowvar=False)
+    t = m @ np.linalg.inv(np.linalg.cholesky(e)).T @ np.linalg.cholesky(c).T
+    out = df.copy()
+    for j, col in enumerate(cols):
+        ranks = stats.rankdata(t[:, j], method="ordinal").astype(int) - 1
+        out[col] = np.sort(df[col].to_numpy())[ranks]
+    return out
+
+
+FIT_FAMILIES = ("normal", "lognormal", "gamma", "weibull", "exponential", "uniform", "triangular", "beta",
+                "poisson", "negbinomial", "geometric", "bernoulli")
+
+
+def fit_one(x, family):
+    """Maximum-likelihood parameters of a family for the values x (method of moments for the
+    negative binomial), in SpreadTables' parameter order; raises ValueError when the family
+    cannot describe these values."""
+    from scipy import stats
+    x = np.asarray(x, dtype="float64")
+    whole = np.all(np.equal(np.mod(x, 1), 0))
+    if family == "normal":
+        return [float(x.mean()), float(x.std())]
+    if family == "lognormal":
+        if (x <= 0).any():
+            raise ValueError("needs values above 0")
+        lx = np.log(x)
+        return [float(lx.mean()), float(lx.std())]
+    if family in ("gamma", "weibull", "exponential"):
+        if (x <= 0).any():
+            raise ValueError("needs values above 0")
+        if family == "exponential":
+            return [float(1 / x.mean())]
+        dist = stats.gamma if family == "gamma" else stats.weibull_min
+        shape, _loc, scale = dist.fit(x, floc=0)
+        return [float(shape), float(scale)]
+    if family == "uniform":
+        return [float(x.min()), float(x.max())]
+    if family == "triangular":
+        c, loc, scale = stats.triang.fit(x)
+        return [float(loc), float(loc + c * scale), float(loc + scale)]
+    if family == "beta":
+        if (x <= 0).any() or (x >= 1).any():
+            raise ValueError("needs values between 0 and 1")
+        a, b, _loc, _scale = stats.beta.fit(x, floc=0, fscale=1)
+        return [float(a), float(b)]
+    if not whole or (x < 0).any():
+        raise ValueError("needs whole numbers from 0")
+    if family == "poisson":
+        return [float(x.mean())]
+    if family == "geometric":
+        if (x < 1).any():
+            raise ValueError("needs whole numbers from 1")
+        return [float(1 / x.mean())]
+    if family == "bernoulli":
+        if not np.isin(x, (0, 1)).all():
+            raise ValueError("needs 0 and 1 only")
+        return [float(x.mean())]
+    if family == "negbinomial":
+        m, v = x.mean(), x.var()
+        if v <= m:
+            raise ValueError("needs a variance above the mean")
+        return [float(m * m / (v - m)), float(m / v)]
+    raise ValueError(f"cannot fit {family}")
+
+
+def fit_table(df, cols, families, by=None):
+    """One row per column, family (and group): fitted parameters, log-likelihood, AIC, a
+    Kolmogorov-Smirnov test (continuous families) and the Sample-table draw that matches;
+    sorted by column and AIC, the best family of each marked."""
+    from scipy import stats
+    names = {"normal": ("mean", "sd"), "lognormal": ("meanlog", "sdlog"), "gamma": ("shape", "scale"),
+             "weibull": ("shape", "scale"), "exponential": ("rate",), "uniform": ("low", "high"),
+             "triangular": ("low", "mode", "high"), "beta": ("a", "b"), "poisson": ("rate",),
+             "negbinomial": ("successes", "p"), "geometric": ("p",), "bernoulli": ("p",)}
+    discrete = {"poisson", "negbinomial", "geometric", "bernoulli"}
+    groups = [(None, df)] if by is None else list(df.groupby(by, dropna=False, sort=True))
+    rows = []
+    for g, sub in groups:
+        for col in cols:
+            x = pd.to_numeric(sub[col], errors="coerce").dropna().to_numpy(dtype="float64")
+            for fam in families:
+                row = {"column": col, **({by: g} if by is not None else {}), "family": fam, "n": len(x)}
+                try:
+                    if len(x) < 3:
+                        raise ValueError("needs at least 3 values")
+                    p = fit_one(x, fam)
+                    d = frozen(fam, *p)
+                    ll = float(np.sum(d.logpmf(x) if fam in discrete else d.logpdf(x)))
+                    if not np.isfinite(ll):
+                        raise ValueError("does not cover every value")
+                    row.update(dict(zip(names[fam], p)))
+                    row["loglik"] = ll
+                    row["aic"] = 2 * len(p) - 2 * ll
+                    row["ks_p"] = float(stats.kstest(x, d.cdf).pvalue) if fam not in discrete else np.nan
+                    row["draw"] = fam.upper() + "(" + ", ".join(f"{v:.4g}" for v in p) + ")"
+                    row["note"] = None
+                except (ValueError, FloatingPointError, RuntimeError) as e:
+                    row.update(loglik=np.nan, aic=np.nan, ks_p=np.nan, draw=None, note=str(e))
+                rows.append(row)
+    out = pd.DataFrame(rows)
+    keys = ["column"] + ([by] if by is not None else [])
+    out = out.sort_values(keys + ["aic"], na_position="last", kind="stable").reset_index(drop=True)
+    out.insert(len(keys) + 1, "best", out.groupby(keys, dropna=False)["aic"].transform("min").eq(out["aic"]))
+    params = [n for f in families for n in names[f]]
+    lead = keys + ["family", "best", "n"]
+    tail = ["loglik", "aic", "ks_p", "draw", "note"]
+    return out[lead + list(dict.fromkeys(params)) + tail]
+
+
 HELPERS = {"flat_columns": flat_columns, "summary": summary, "to_bool": to_bool, "single_value": single_value,
-           "is_true": is_true, "tidy": tidy, "scan": scan, "cell": cell}
+           "is_true": is_true, "tidy": tidy, "scan": scan, "cell": cell, "unaccent": unaccent, "re_sub": re_sub, "number": number,
+           "lump": lump, "lump_min": lump_min, "near_duplicates": near_duplicates, "breaks_rules": breaks_rules,
+           "nice_width": nice_width, "bin_start": bin_start, "frozen": frozen, "_like": _like, "dist_pdf": dist_pdf,
+           "dist_cdf": dist_cdf, "dist_quantile": dist_quantile, "draw": draw, "draw_choice": draw_choice,
+           "resample_rows": resample_rows, "iman_conover": iman_conover, "fit_one": fit_one, "fit_table": fit_table}
+
+# helpers that call other helpers: the exported script copies those too
+NEEDS = {"scan": {"tidy"}, "dist_pdf": {"frozen", "_like"}, "dist_cdf": {"frozen", "_like"},
+         "dist_quantile": {"frozen", "_like"}, "draw": {"frozen"}, "fit_table": {"fit_one", "frozen"}}
 
 _ = np  # keep numpy imported for helpers that may need it

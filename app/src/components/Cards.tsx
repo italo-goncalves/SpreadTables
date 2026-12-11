@@ -1,17 +1,20 @@
 import { Handle, NodeResizer, Position, useViewportStore as useFlowStore } from "@xyflow/react";
 import { memo, ReactNode, useEffect, useRef, useState } from "react";
 import embed, { Result } from "vega-embed";
-import { deleteCard, exportTables, newPlot, openSolver, reshape, summaryStats } from "../actions";
+import { deleteCard, exportTables, newPlot, openSolver, reloadTable, reshape, summaryStats } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { usePrefs } from "../prefs";
-import { card as getCard, cmd, MenuItem, statsOn, toggleStats, useStore } from "../store";
+import { card as getCard, cmd, MenuItem, statsOn, toggleStats, trackBusy, useBusy, useStore } from "../store";
 import type { CalcMeta, CardMeta, PlotMeta, TableMeta } from "../types";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { I } from "./icons";
 import { nearestLevel } from "../zoom";
+import { snapBox } from "../grid";
 import { buildSpec } from "./plotspec";
 import { FindBar, openFind } from "./FindBar";
+import { FormatBar } from "./FormatBar";
+import { runSimulation, stopRuns } from "../dialogs/Simulation";
 import { TableGrid } from "./TableGrid";
 
 function Title({ c }: { c: CardMeta }) {
@@ -53,13 +56,14 @@ function Title({ c }: { c: CardMeta }) {
   );
 }
 
-function Shell({ c, cls, sub, chips, tools, children, menu }: { c: CardMeta; cls: string; sub?: ReactNode; chips?: ReactNode; tools?: ReactNode; children: ReactNode; menu: () => MenuItem[] }) {
-  const selected = useStore((s) => s.selected === c.id);
+export function Shell({ c, cls, sub, chips, tools, bar, children, menu }: { c: CardMeta; cls: string; sub?: ReactNode; chips?: ReactNode; tools?: ReactNode; bar?: ReactNode; children: ReactNode; menu: () => MenuItem[] }) {
+  const selected = useStore((s) => s.selected === c.id || s.group.includes(c.id));
   const lineage = useStore((s) => {
     if (!s.selected || s.selected === c.id) return false;
     return s.board.edges.some((e) => (e.from === s.selected && e.to === c.id) || (e.to === s.selected && e.from === c.id));
   });
   const progress = useStore((s) => s.progress[c.id]);
+  const busy = useBusy(c.id);
   return (
     <>
       <NodeResizer
@@ -69,7 +73,11 @@ function Shell({ c, cls, sub, chips, tools, children, menu }: { c: CardMeta; cls
         color="transparent"
         handleClassName="st-resize-handle"
         lineClassName="st-resize-line"
-        onResizeEnd={(_, p) => cmd("arrange_size", { card: c.id, x: Math.round(p.x), y: Math.round(p.y), w: Math.round(p.width), h: Math.round(p.height) })}
+        onResizeEnd={(_, p) => {
+          // with snapping on, the card's edges (not only its size) end on grid lines
+          const b = usePrefs.getState().snapToGrid ? snapBox({ x: p.x, y: p.y, w: p.width, h: p.height }, 240, 140) : { x: p.x, y: p.y, w: p.width, h: p.height };
+          cmd("arrange_size", { card: c.id, x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h) });
+        }}
       />
       <div className="card-grip" aria-hidden />
     <div className={`card ${cls}${selected ? " selected" : ""}${lineage ? " lineage" : ""}`} onMouseDown={() => useStore.getState().selected !== c.id && useStore.setState({ selected: c.id })}>
@@ -77,6 +85,7 @@ function Shell({ c, cls, sub, chips, tools, children, menu }: { c: CardMeta; cls
       <Handle type="source" position={Position.Right} />
       {(c.dirty || progress) && <div className="shimmer" />}
       {progress && <div className="progress-label">{progress}</div>}
+      {busy && !progress && <div className="busy-spinner" role="status" aria-label="Updating" title="Updating…" />}
       <div className="card-head">
         <Title c={c} />
         {sub && <span className="card-sub">{sub}</span>}
@@ -95,6 +104,7 @@ function Shell({ c, cls, sub, chips, tools, children, menu }: { c: CardMeta; cls
           </button>
         </div>
       </div>
+      {bar}
       <div className="card-body">
         <ErrorBoundary label="card" compact resetKey={c.version}>
           {children}
@@ -123,6 +133,25 @@ export function tableMenu(c: TableMeta): MenuItem[] {
     { label: "Stack with…", onClick: () => reshape("concat", c.id) },
     { label: "Transpose…", onClick: () => reshape("transpose", c.id) },
     { label: "Remove duplicates…", onClick: () => reshape("dedupe", c.id) },
+    { label: "Remove near-duplicate rows…", onClick: () => useStore.setState({ dialog: { kind: "neardup", card: c.id } }) },
+    { label: "Bootstrap resample…", onClick: () => useStore.setState({ dialog: { kind: "sample", source: c.id } }) },
+    { label: "Fit distributions…", onClick: () => useStore.setState({ dialog: { kind: "fit", card: c.id } }) },
+    { label: "Simulation over these rows…", onClick: () => useStore.setState({ dialog: { kind: "simulation", driver: c.id } }) },
+    ...(c.simulation
+      ? ([
+          { label: "Run simulation", onClick: () => runSimulation(c.id) },
+          { label: "Edit simulation…", onClick: () => useStore.setState({ dialog: { kind: "simulation", card: c.id } }) },
+        ] as MenuItem[])
+      : []),
+    ...(c.sample
+      ? ([
+          { label: "Redraw", hint: "new seed", onClick: () => cmd("redraw", { card: c.id }) },
+          { label: "Edit Sample table…", onClick: () => useStore.setState({ dialog: { kind: "sample", card: c.id } }) },
+        ] as MenuItem[])
+      : []),
+    ...(c.columns.some((x) => x.rule)
+      ? ([{ label: "Rows breaking validation rules", onClick: () => cmd("clean_rows", { card: c.id, what: "invalid", keep: "bad" }) }] as MenuItem[])
+      : []),
     { label: "Summary statistics", onClick: () => summaryStats(c.id) },
     { label: "Current view as new table", disabled: !c.view.sort.length && !Object.keys(c.view.filters).length && !c.view.rows, onClick: () => cmd("apply_view_as_table", { card: c.id }) },
     { label: c.view.rows ? "Edit row filter…" : "Filter rows…", onClick: () => useStore.setState({ dialog: { kind: "rowfilter", card: c.id } }) },
@@ -137,15 +166,39 @@ export function tableMenu(c: TableMeta): MenuItem[] {
       ? ([
           { label: c.frozen ? "Unfreeze (recompute)" : "Freeze", onClick: () => cmd(c.frozen ? "unfreeze" : "freeze", { card: c.id }) },
           { label: "Detach (make editable)", onClick: () => cmd("detach", { card: c.id }) },
-          { label: "Edit recipe…", onClick: () => reshape(String(c.origin.recipe?.op), c.origin.recipe!.inputs[0], c.id) },
+          ...(c.origin.recipe?.op === "clean"
+            ? []
+            : [{ label: "Edit recipe…", onClick: () => reshape(String(c.origin.recipe?.op), c.origin.recipe!.inputs[0], c.id) }]),
         ] as MenuItem[])
       : ([{ label: "Add rows", onClick: () => cmd("insert_rows", { card: c.id, count: 1 }) }] as MenuItem[])),
+    ...(c.origin.file && !c.derived ? ([{ label: "Reload from file", onClick: () => reloadTable(c.id) }] as MenuItem[]) : []),
     ...(c.calc ? [] : ([{ label: "Copy as calc table…", onClick: () => useStore.setState({ dialog: { kind: "copycalc", card: c.id } }) }] as MenuItem[])),
     { label: "Duplicate", onClick: () => cmd("duplicate_card", { card: c.id }) },
     { label: "Export…", onClick: () => exportTables([c.id]) },
     "-",
     { label: "Delete", danger: true, onClick: () => deleteCard(c.id) },
   ];
+}
+
+/** A Simulation's state on its card: run it, stop it, or see that its results are out of date. */
+function SimChip({ c }: { c: TableMeta }) {
+  const running = useStore((s) => !!s.running[c.id]);
+  const sim = c.simulation!;
+  if (running)
+    return (
+      <Chip cls="flow" title="Stop after the current run; the runs done are kept" onClick={stopRuns}>
+        ■ stop
+      </Chip>
+    );
+  return (
+    <Chip
+      cls={sim.stale || !sim.last ? "flow" : "muted"}
+      title={!sim.last ? "Not run yet" : sim.stale ? "The board changed since the last run" : `${sim.last.runs} runs, ${sim.last.when}`}
+      onClick={() => runSimulation(c.id)}
+    >
+      ▶ {!sim.last ? "run" : sim.stale ? "out of date: run" : sim.last.partial ? `partial (${sim.last.runs}/${sim.last.of}): run` : "run again"}
+    </Chip>
+  );
 }
 
 export const TableNode = memo(({ data }: { data: { id: string } }) => {
@@ -162,6 +215,7 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
       cls={`table${c.derived ? " derived" : ""}`}
       sub={`${rows} × ${c.columns.length}`}
       menu={() => tableMenu(c)}
+      bar={!c.error && <FormatBar t={c} />}
       chips={
         <>
           {c.derived && (
@@ -170,6 +224,22 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
             </Chip>
           )}
           {c.frozen && <Chip cls="muted">frozen</Chip>}
+          {c.simulation && <SimChip c={c} />}
+          {c.sample && (
+            <Chip cls="flow" title={`Random draws, seed ${c.sample.seed}. Click to draw again with a new seed.`} onClick={() => cmd("redraw", { card: c.id })}>
+              ⟳ redraw
+            </Chip>
+          )}
+          {c.view.linked && (
+            <Chip cls="flow" title={`Filtered by a selection in ${c.view.linked.name}. Click to clear it.`} onClick={() => cmd("linked_filter", { plot: c.view.linked!.plot, select: null })}>
+              linked: {c.view.linked.name} ×
+            </Chip>
+          )}
+          {c.clean?.some((s) => s.error) && (
+            <Chip cls="err" title="A cleaning step no longer applies; see the inspector">
+              step warning
+            </Chip>
+          )}
           {c.calc && (
             <Chip cls="muted" title="A calc table: any cell can have its own formula, and formulas reach cells by row name, as in [value]@Revenue.">
               calc table
@@ -241,20 +311,47 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
   useEffect(() => {
     if (!c || !host.current) return;
     let cancelled = false;
-    kernel
-      .call("plot_data", { card: c.id })
+    trackBusy([c.id], kernel.call("plot_data", { card: c.id }))
       .then(async (d) => {
         if (cancelled || !host.current) return;
         setErr(null);
-        setNote(d.sampled ? `sample of ${d.sampled.shown.toLocaleString()} of ${d.sampled.of.toLocaleString()} points` : null);
+        const notes = [
+          d.sampled ? `sample of ${d.sampled.shown.toLocaleString()} of ${d.sampled.of.toLocaleString()} points` : null,
+          d.fields?.log_dropped ? `${d.fields.log_dropped.toLocaleString()} values ≤ 0 left off the log axis` : null,
+        ].filter(Boolean);
+        setNote(notes.length ? notes.join(" · ") : null);
         const spec = buildSpec(d, c.spec, theme);
         view.current?.finalize();
         const r = await embed(host.current, spec as any, { actions: false, renderer: "canvas", tooltip: { theme: theme } });
         view.current = r;
+        if (import.meta.env.DEV) ((window as any).__vega ??= {})[c.id] = r.view;
         // lineage: hovering the plot highlights the columns it uses; hovering one series
         // (mark or legend entry) narrows the highlight to that series' column
         const all = [c.spec.x, ...(c.spec.y || []), c.spec.color, c.spec.size].filter(Boolean) as string[];
         hostCols.current = all;
+        // a box dragged over points or lines, or a bar clicked: a Linked filter on the plot's table
+        const f = d.fields;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const link = (select: Record<string, unknown> | null) => {
+          clearTimeout(timer);
+          timer = setTimeout(() => cmd("linked_filter", { plot: c.id, select }), 250);
+        };
+        if ((spec as any).params?.some((x: any) => x.name === "brush")) {
+          r.view.addSignalListener("brush", (_n: string, v: any) => {
+            const sel: Record<string, unknown> = {};
+            if (v?.x && f.x?.col) sel[f.x.col] = { range: v.x };
+            if (v?.y && f.y?.col) sel[f.y.col] = { range: v.y };
+            link(Object.keys(sel).length ? sel : null);
+          });
+        }
+        if (d.mark === "bar" || d.binned) {
+          r.view.addEventListener("click", (_e: any, item: any) => {
+            const dt = item?.datum;
+            if (!dt || !f.x?.col) return link(null);
+            if (d.binned && dt.x0 !== undefined) return link({ [f.x.col]: { range: [dt.x0, dt.x1] } });
+            if (dt.x !== undefined) link({ [f.x.col]: { values: [dt.x] } });
+          });
+        }
         if ((spec as any).params?.some((x: any) => x.name === "hl")) {
           try {
             r.view.addSignalListener("hl", (_n: string, v: any) => {
@@ -359,6 +456,7 @@ function CalcRow({ c, v }: { c: CalcMeta; v: CalcMeta["values"][number] }) {
                   }),
               },
               { label: "Solve for this value…", onClick: () => openSolver({ card: c.id, value: v.id }) },
+              { label: "Show as number tile", onClick: () => cmd("pin_value", { card: c.id, value: v.id }) },
               "-",
               { label: "Delete value", danger: true, onClick: () => cmd("delete_calc_value", { card: c.id, value: v.id }) },
             ],

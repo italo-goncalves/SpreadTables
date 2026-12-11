@@ -16,10 +16,66 @@ from .board import Board, CommandError, PlotCard
 MAX_POINTS = 20_000
 MARKS = ("point", "line", "bar", "area", "histogram", "box", "heatmap")
 AGGS = ("none", "sum", "mean", "median", "min", "max", "count")
+LOG_MARKS = ("point", "line", "area")   # marks that may use log axes (spec "xlog", "ylog")
 
 
 def _val(v):
     return E.jsonable(v)
+
+
+def fit_plot_data(board: Board, t, spec: dict, mark: str) -> dict:
+    """A fit table's plots (SPEC 17.8): the histogram with the best fitted densities, or a
+    Q–Q plot of the best family. With groups, the first group (or spec["group"])."""
+    from scipy import stats  # noqa: F401 - the distributions below
+    from .helpers import frozen
+    r = t.origin["recipe"]
+    src = board.table(r["inputs"][0])
+    fits = t.df
+    cols = list(dict.fromkeys(fits["column"].tolist()))
+    colname = spec.get("fitcol") if spec.get("fitcol") in cols else cols[0]
+    by = src.cols.name(r["by"]) if r.get("by") else None
+    sel = fits["column"] == colname
+    data = src.df
+    title = colname
+    if by is not None:
+        groups = list(dict.fromkeys(fits.loc[sel, by].tolist()))
+        g = spec.get("group") if spec.get("group") in groups else groups[0]
+        sel &= fits[by] == g
+        data = data[data[by] == g]
+        title = f"{colname} ({by} = {g})"
+    x = pd.to_numeric(data[colname], errors="coerce").dropna().to_numpy(dtype="float64")
+    ok = fits[sel & fits["draw"].notna()]
+    names = {"normal": ("mean", "sd"), "lognormal": ("meanlog", "sdlog"), "gamma": ("shape", "scale"),
+             "weibull": ("shape", "scale"), "exponential": ("rate",), "uniform": ("low", "high"),
+             "triangular": ("low", "mode", "high"), "beta": ("a", "b"), "poisson": ("rate",),
+             "negbinomial": ("successes", "p"), "geometric": ("p",), "bernoulli": ("p",)}
+    discrete = {"poisson", "negbinomial", "geometric", "bernoulli"}
+    if not len(x) or not len(ok):
+        raise CommandError("Nothing was fitted to plot for this column.")
+    best = ok.head(3)
+    dists = [(row["family"], frozen(row["family"], *[row[n] for n in names[row["family"]]])) for _, row in best.iterrows()]
+    if mark == "qq":
+        fam, d = dists[0]
+        xs = np.sort(x)
+        q = d.ppf((np.arange(1, len(xs) + 1) - 0.5) / len(xs))
+        rows = [{"x": float(a), "y": float(b)} for a, b in zip(q, xs) if np.isfinite(a)]
+        return {"mark": "qq", "rows": rows, "fields": {"x": {"title": f"{fam} quantiles", "kind": "float"},
+                                                       "y": {"title": title, "kind": "float"}},
+                "family": fam, "total": len(xs), "sampled": None, "series": []}
+    edges = np.histogram_bin_edges(x, bins=int(spec.get("bins") or 30))
+    dens, _ = np.histogram(x, bins=edges, density=True)
+    bars = [{"x0": float(edges[i]), "x1": float(edges[i + 1]), "density": float(dens[i])} for i in range(len(dens))]
+    grid = np.linspace(edges[0], edges[-1], 200)
+    curves = []
+    for fam, d in dists:
+        if fam in discrete:
+            ks = np.arange(np.floor(edges[0]), np.ceil(edges[-1]) + 1)
+            curves += [{"x": float(k), "y": float(d.pmf(k)), "family": fam} for k in ks]
+        else:
+            curves += [{"x": float(a), "y": float(b), "family": fam} for a, b in zip(grid, d.pdf(grid))
+                       if np.isfinite(b)]
+    return {"mark": "fit", "rows": bars, "curves": curves, "families": [f for f, _ in dists],
+            "fields": {"x": {"title": title, "kind": "float"}}, "total": len(x), "sampled": None, "series": []}
 
 
 def plot_data(board: Board, card: str) -> dict:
@@ -31,6 +87,10 @@ def plot_data(board: Board, card: str) -> dict:
     t = board.table(p.input)
     spec = p.spec
     mark = spec.get("mark", "point")
+    if mark in ("fit", "qq"):
+        if not (t.derived and t.origin["recipe"].get("op") == "fit"):
+            raise CommandError("Fitted-density and Q–Q plots show a fit table (Fit distributions…).")
+        return fit_plot_data(board, t, spec, mark)
     if mark not in MARKS:
         raise CommandError(f"Unknown mark {mark}.")
     ids = t.cols.ids()
@@ -86,7 +146,8 @@ def plot_data(board: Board, card: str) -> dict:
             long.append(part)
             series.append({"name": yc, "col": next(i for i, n in t.cols.pairs if n == yc)})
         data = pd.concat(long, ignore_index=True)
-        fields["y"] = {"title": ys[0] if len(ys) == 1 else "value", "kind": kinds[ys[0]]}
+        fields["y"] = {"title": ys[0] if len(ys) == 1 else "value", "kind": kinds[ys[0]],
+                       "col": spec["y"][0] if len(ys) == 1 else None}
     else:
         keep = [x] + ([color] if color else []) + ([size] if size else [])
         data = df[keep].rename(columns={x: "x", **({color: "color"} if color else {}), **({size: "size"} if size else {})})
@@ -99,6 +160,19 @@ def plot_data(board: Board, card: str) -> dict:
         fields["size"] = {"title": size, "col": spec.get("size")}
     if len(ys) > 1:
         fields["series"] = {"title": "series"}
+
+    # log axes (point, line and area): zero and negative values have no place on them
+    dropped = 0
+    if mark in LOG_MARKS:
+        for axis, key in (("x", "xlog"), ("y", "ylog")):
+            if spec.get(key) and axis in data.columns and fields.get(axis, {}).get("kind") in ("int", "float"):
+                v = pd.to_numeric(data[axis], errors="coerce")
+                bad = v.notna() & (v <= 0)
+                dropped += int(bad.sum())
+                data = data[~bad]
+                fields[axis]["log"] = True
+    if dropped:
+        fields["log_dropped"] = dropped
 
     if mark == "heatmap":
         ycol = "y" if ys else None
@@ -125,6 +199,7 @@ def plot_data(board: Board, card: str) -> dict:
         else:
             fields["y"]["title"] = "count" if not ys else f"count of {fields['y']['title']}"
         fields["agg"] = agg
+        fields["y"]["col"] = None   # an aggregate, not a column's own values
     elif len(data) > MAX_POINTS:
         sampled = {"shown": MAX_POINTS, "of": len(data)}
         data = data.sample(MAX_POINTS, random_state=0)

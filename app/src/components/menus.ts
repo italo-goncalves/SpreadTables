@@ -56,6 +56,10 @@ export function columnMenu(meta: TableMeta, c: ColumnMeta): MenuItem[] {
     { label: "Formula column…", onClick: () => useStore.setState({ dialog: { kind: "formula", card: meta.id } }) },
     { label: "Conditional format…", onClick: () => useStore.setState({ dialog: { kind: "format", card: meta.id, col: c.id } }) },
     { label: "Count duplicates in column", onClick: () => countDuplicates(meta.id, [c.id]) },
+    { label: "Clean…", onClick: () => useStore.setState({ dialog: { kind: "clean", card: meta.id, col: c.id } }) },
+    ...(c.kind === "int" || c.kind === "float"
+      ? ([{ label: "Fit distributions…", onClick: () => useStore.setState({ dialog: { kind: "fit", card: meta.id, col: c.id } }) }] as MenuItem[])
+      : []),
     { label: "Statistics", onClick: () => useStore.setState({ selected: meta.id, selectedCol: { card: meta.id, col: c.id } }) },
     "-",
     {
@@ -75,6 +79,29 @@ export function rowMenu(meta: TableMeta, labels: number[], cols: ColumnMeta[], v
   // view position -> position in the table's own order is only known for unsorted, unfiltered views
   const plainView = !meta.view.sort.length && !Object.keys(meta.view.filters).length && !meta.view.rows;
   const items: MenuItem[] = [];
+  const op = meta.derived ? meta.origin.recipe?.op : null;
+  if (op === "fit" && n === 1) {
+    const samples = useStore
+      .getState()
+      .board.cards.filter((x) => x.kind === "table" && x.sample && !x.sample.resample) as TableMeta[];
+    items.push(
+      { label: "Use in a new Sample table", hint: "copy", onClick: () => cmd("use_fit", { card: meta.id, row: labels[0] }) },
+      ...samples.map((s) => ({ label: `Add to Sample table ${s.name}`, onClick: () => cmd("use_fit", { card: meta.id, row: labels[0], sample: s.id }) })),
+      "-",
+    );
+  }
+  if ((op === "group_by" || op === "pivot") && n === 1)
+    items.push(
+      {
+        label: "Show source rows",
+        hint: "drill down",
+        onClick: async () => {
+          const r = await cmd<{ card: string; rows: number }>("drill", { card: meta.id, row: labels[0], col: cols.length === 1 ? cols[0].id : null });
+          if (r) useStore.setState({ selected: r.card });
+        },
+      },
+      "-",
+    );
   if (cols.length === 1) {
     // filter by the selected cells' values (the kernel reads the raw values, not the display text)
     const c = cols[0];

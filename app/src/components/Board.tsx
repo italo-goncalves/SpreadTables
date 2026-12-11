@@ -25,10 +25,12 @@ import { importFile, newCalc, newTable, openBoard } from "../actions";
 import { cmd, useStore } from "../store";
 import { levelAtOrBelow, MAX_ZOOM, MIN_ZOOM, nearestLevel, setZoomSource, stepLevel } from "../zoom";
 import { nearestSides, Rect, Side } from "../edgeSides";
+import { GRID } from "../grid";
 import { CalcNode, PlotNode, TableNode } from "./Cards";
+import { TextNode, TileNode } from "./Notes";
 import { I } from "./icons";
 
-const nodeTypes = { table: TableNode, plot: PlotNode, calc: CalcNode };
+const nodeTypes = { table: TableNode, plot: PlotNode, calc: CalcNode, tile: TileNode, text: TextNode };
 
 const POSITION: Record<Side, Position> = { left: Position.Left, right: Position.Right, top: Position.Top, bottom: Position.Bottom };
 
@@ -270,12 +272,15 @@ export function Board() {
     return () => window.removeEventListener("st-arrange", arrange);
   }, [rf]);
 
-  // focus a newly selected card if it is off screen
+  // focus a newly selected card if it is off screen; a card just created may reach the
+  // board after its selection does, so this waits for it once per selection
   const selected = useStore((s) => s.selected);
+  const focusedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!selected) return;
+    if (!selected || focusedFor.current === selected) return;
     const c = cards.find((x) => x.id === selected);
     if (!c) return;
+    focusedFor.current = selected;
     const vp = rf.getViewport();
     const el = document.querySelector(".board-wrap") as HTMLElement | null;
     if (!el) return;
@@ -283,6 +288,12 @@ export function Board() {
       sy = c.y * vp.zoom + vp.y;
     const off = sx > el.clientWidth - 60 || sy > el.clientHeight - 60 || sx + c.w * vp.zoom < 60 || sy + c.h * vp.zoom < 60;
     if (off) rf.setCenter(c.x + c.w / 2, c.y + c.h / 2, { zoom: Math.max(vp.zoom, 0.67), duration: 300 });
+  }, [selected, cards]);
+
+  // a card picked some other way (the inspector, a new card, a lineage chip) ends a Shift+click group
+  useEffect(() => {
+    const { group } = useStore.getState();
+    if (group.length && selected && !group.includes(selected)) setNodes((ns) => ns.map((n) => (n.selected === (n.id === selected) ? n : { ...n, selected: n.id === selected })));
   }, [selected]);
 
   return (
@@ -304,7 +315,18 @@ export function Board() {
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
-        onNodeDragStop={(_, n) => cmd("move_card", { card: n.id, x: Math.round(n.position.x), y: Math.round(n.position.y) })}
+        // a drag moves every card picked with Shift+click; each one's place is saved
+        onNodeDragStop={(_, n, moved) => {
+          for (const m of moved.length ? moved : [n]) cmd("move_card", { card: m.id, x: Math.round(m.position.x), y: Math.round(m.position.y) });
+        }}
+        onSelectionChange={({ nodes: picked }) => {
+          const ids = picked.map((x) => x.id);
+          const s = useStore.getState();
+          const group = ids.length > 1 ? ids : [];
+          if (group.join() !== s.group.join()) useStore.setState({ group });
+          // Shift+click on the card the inspector shows takes it out: show the last one still picked
+          if (ids.length && s.selected && !ids.includes(s.selected)) useStore.setState({ selected: ids[ids.length - 1] });
+        }}
         onPaneClick={() => useStore.setState({ selected: null, selectedCol: null })}
         // the header is a drag handle, so the card's own mousedown never sees a click there
         onNodeClick={(_, n) => useStore.getState().selected !== n.id && useStore.setState({ selected: n.id })}
@@ -317,10 +339,10 @@ export function Board() {
         zoomOnPinch={false}
         zoomActivationKeyCode={null}
         snapToGrid={snap}
-        snapGrid={[24, 24]}
+        snapGrid={[GRID, GRID]}
         selectionKeyCode={null}
         deleteKeyCode={null}
-        multiSelectionKeyCode={null}
+        multiSelectionKeyCode="Shift"
         nodesConnectable={false}
         elevateNodesOnSelect
         elevateEdgesOnSelect={false}
@@ -329,7 +351,7 @@ export function Board() {
         onlyRenderVisibleElements
       >
         <ViewportZoom wrap={wrap} />
-        <Background gap={24} size={1.4} />
+        <Background gap={GRID} size={1.4} />
         <Controls showInteractive={false} showZoom={false} showFitView={false} position="bottom-left">
           <ControlButton title="Zoom in (Ctrl +)" aria-label="Zoom in" onClick={() => window.dispatchEvent(new CustomEvent("st-zoom", { detail: "in" }))}>
             +
@@ -340,8 +362,17 @@ export function Board() {
           <ControlButton title="Fit the board (Shift F)" aria-label="Fit the board" onClick={() => window.dispatchEvent(new Event("st-fit"))}>
             <I.target />
           </ControlButton>
+          <ControlButton
+            className={`snap-toggle${snap ? " on" : ""}`}
+            title={snap ? "Snapping to the grid: on. Click to move cards freely." : "Snap cards to the grid when moving or resizing them"}
+            aria-label="Snap to grid"
+            aria-pressed={snap}
+            onClick={() => usePrefs.getState().setPref("snapToGrid", !snap)}
+          >
+            <I.magnet />
+          </ControlButton>
         </Controls>
-        {minimap && <MiniMap
+        {minimap && cards.length > 0 && <MiniMap
           pannable
           position="bottom-right"
           nodeColor={(n) => (n.type === "table" ? (cards.find((c) => c.id === n.id) as any)?.derived ? "var(--st-orange)" : "var(--st-green)" : n.type === "plot" ? "var(--st-orange)" : "var(--st-muted)")}

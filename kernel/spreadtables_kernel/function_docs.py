@@ -17,6 +17,8 @@ CATEGORIES = {
     "aggregate": "Aggregates",
     "window": "Window (row order)",
     "lookup": "Lookup",
+    "distribution": "Distributions",
+    "random": "Random draws (Sample tables only)",
 }
 
 # name -> (syntax, description, example)
@@ -60,6 +62,16 @@ DOCS: dict[str, tuple[str, str, str]] = {
     "REPLACE": ("REPLACE(text, old, new)", "The text with every `old` replaced by `new`.", '=REPLACE([phone], "-", "")'),
     "SPLIT": ("SPLIT(text, separator, n)", "Piece number n (the first is 1) of the text cut at each separator.",
               '=SPLIT([full name], " ", 1)'),
+    "SQUISH": ("SQUISH(text)", "The text without spaces at the start and end, and with every run of spaces inside "
+               "made one space.", "=SQUISH([address])"),
+    "PROPER": ("PROPER(text)", "The text with each word capitalised.", "=PROPER(LOWER([name]))"),
+    "UNACCENT": ("UNACCENT(text)", "The text without accents (é becomes e); other characters are kept.",
+                 "=UNACCENT([city])"),
+    "REGEXREPLACE": ("REGEXREPLACE(text, pattern, replacement)",
+                     "The text with every match of a regular expression replaced; `\\1` in the replacement "
+                     "is the first group.", '=REGEXREPLACE([phone], "[^0-9]", "")'),
+    "NUMBER": ("NUMBER(text)", "The text read as a number; missing where it is not one.",
+               '=NUMBER(REPLACE([length], ",", "."))'),
     "TEXT": ("TEXT(x)", "x as text, for example a number to join with words.", '=TEXT([year]) & "-Q1"'),
     # dates
     "DATE": ("DATE(year, month, day)", "A date.", "=[date] >= DATE(2026, 1, 1)"),
@@ -115,11 +127,49 @@ DOCS: dict[str, tuple[str, str, str]] = {
     "PREV": ("PREV(own column, start, by=[group])",
              "Inside a formula column, that same column's value in the row before; the first row (of each group) "
              "gets `start`. For running balances and other recurrences.", "=PREV([balance], 0) + [in] - [out]"),
+    "LUMP": ("LUMP(column, keep, other)",
+             "The categories outside the `keep` most frequent (or, with `keep` under 1, under that share of "
+             "the rows) replaced by `other` (\"Other\" when left out); missing values stay missing.",
+             "=LUMP([manufacturer], 10)"),
+    "LUMPMIN": ("LUMPMIN(column, n, other)",
+                "The categories with fewer than n rows replaced by `other` (\"Other\" when left out).",
+                '=LUMPMIN([deck], 20, "rare")'),
     # lookup
     "LOOKUP": ("LOOKUP(key, table[key column], table[value column])",
                "For each key, the value from the first row of the other table whose key column matches; missing "
                "when none does.", "=LOOKUP([sku], products[sku], products[name])"),
 }
+
+
+def _distribution_docs() -> dict[str, tuple[str, str, str]]:
+    """Help for the distribution and draw functions, written from formula.FAMILIES."""
+    from .formula import DISCRETE, FAMILIES
+    example = {"normal": "100, 15", "lognormal": "0, 0.5", "uniform": "0, 1", "triangular": "2, 5, 9",
+               "pert": "2, 5, 9", "truncnormal": "0, 1, -1, 2", "beta": "2, 5", "gamma": "2, 1.5",
+               "exponential": "0.5", "weibull": "1.5, 3", "student_t": "5", "chisq": "3", "poisson": "4",
+               "binomial": "10, 0.3", "negbinomial": "3, 0.4", "geometric": "0.25", "bernoulli": "0.1"}
+    out: dict[str, tuple[str, str, str]] = {}
+    for fam, (name, params, what) in FAMILIES.items():
+        ps = ", ".join(params)
+        ex = example[fam]
+        out[name] = (f"{name}({ps})", f"A random draw from {what}, one per row of the Sample table.",
+                     f"={name}({ex})")
+        dens = "probability of exactly x" if fam in DISCRETE else "density at x"
+        out[f"PDF_{name}"] = (f"PDF_{name}(x, {ps})", f"The {dens} for {what}.", f"=PDF_{name}([x], {ex})")
+        out[f"CDF_{name}"] = (f"CDF_{name}(x, {ps})", f"The probability of a value at most x for {what}.",
+                              f"=1 - CDF_{name}([x], {ex})")
+        out[f"QUANTILE_{name}"] = (f"QUANTILE_{name}(p, {ps})",
+                                   f"The value below which a fraction p of {what} lies.",
+                                   f"=QUANTILE_{name}(0.95, {ex})")
+    out["CHOICE"] = ("CHOICE(value, weight, value, weight, …)  ·  CHOICE(values, weights)",
+                     "A random value, each with the chance its weight gives (equal chances without weights); the "
+                     "values and weights can be two columns of a table.", '=CHOICE("low", 3, "high", 1)')
+    out["RESAMPLE"] = ("RESAMPLE(column)", "A random value from the column, drawn with replacement (an empirical "
+                       "distribution).", "=RESAMPLE(faithful[waiting])")
+    return out
+
+
+DOCS.update(_distribution_docs())
 
 
 def as_json() -> dict[str, dict]:

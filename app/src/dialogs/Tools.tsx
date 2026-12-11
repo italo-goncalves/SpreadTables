@@ -1,5 +1,6 @@
 // Dialogs for blank tables, board functions and the solver.
 import { useEffect, useMemo, useState } from "react";
+import { NumberField } from "../components/NumberField";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { cmd, toast, useStore } from "../store";
@@ -89,11 +90,11 @@ export function NewTableDialog({ calc = false }: { calc?: boolean }) {
       <div className="grid2">
         <div className="field">
           <label>Name</label>
-          <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && valid && go()} />
+          <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (valid) go(); } }} />
         </div>
         <div className="field">
           <label>Rows</label>
-          <input className="input num" type="number" min={0} max={1000000} value={rows} onChange={(e) => setRows(Math.max(0, Math.floor(Number(e.target.value) || 0)))} />
+          <NumberField value={rows} min={0} max={1000000} integer unit="rows" onChange={setRows} />
         </div>
       </div>
       <div className="field">
@@ -175,7 +176,7 @@ export function CopyCalcDialog({ card }: { card: string }) {
       <div className="grid2">
         <div className="field">
           <label>Name</label>
-          <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !tooBig && go()} />
+          <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (!tooBig) go(); } }} />
         </div>
         <div className="field">
           <label>Row names from</label>
@@ -529,9 +530,15 @@ export function SolverDialog({ objective, solver }: { objective?: { card: string
           <span className="muted small" style={{ marginRight: "auto" }}>
             {busy ? prog ?? "Solving…" : nCells ? `${nCells} cell${nCells === 1 ? "" : "s"} to change` : "Choose the cells to change"}
           </span>
-          <button className="btn" onClick={close} disabled={busy}>
-            Close
-          </button>
+          {busy ? (
+            <button className="btn" onClick={() => kernel.stop()} title="End the search at the next try; the best values found so far are kept">
+              Stop solving
+            </button>
+          ) : (
+            <button className="btn" onClick={close}>
+              Close
+            </button>
+          )}
           <button className="btn" onClick={save} disabled={!ready || busy}>
             {setup.id ? "Save setup" : "Save with board"}
           </button>
@@ -730,6 +737,73 @@ export function SolverDialog({ objective, solver }: { objective?: { card: string
           {result.changed && <div className="muted small">The new values are in the tables; Undo (Ctrl+Z) brings back the old ones.</div>}
         </div>
       )}
+    </Dialog>
+  );
+}
+
+// ---- validation rule ---------------------------------------------------------------------------
+
+export function ValidationDialog({ card, cols }: { card: string; cols: string[] }) {
+  const t = useStore((s) => s.board.cards.find((c) => c.id === card)) as TableMeta | undefined;
+  const picked = t?.columns.filter((c) => cols.includes(c.id)) ?? [];
+  const rule = picked[0]?.rule ?? {};
+  const [values, setValues] = useState((rule.values ?? []).map(String).join("\n"));
+  const [min, setMin] = useState(rule.min != null ? String(rule.min) : "");
+  const [max, setMax] = useState(rule.max != null ? String(rule.max) : "");
+  const [required, setRequired] = useState(!!rule.required);
+  const [busy, setBusy] = useState(false);
+  if (!t || !picked.length) return null;
+  const ranged = picked.every((c) => c.kind === "int" || c.kind === "float" || c.kind === "date");
+  const list = values
+    .split(/\n|,/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+  const save = async (clear = false) => {
+    setBusy(true);
+    const r = await cmd("set_validation", {
+      card,
+      cols,
+      rule: clear ? null : { values: list.length ? list : null, min: ranged ? min : null, max: ranged ? max : null, required },
+    });
+    setBusy(false);
+    if (r) close();
+  };
+  return (
+    <Dialog
+      title={`Validation · ${picked.length === 1 ? picked[0].name : `${picked.length} columns`}`}
+      foot={
+        <>
+          <span className="muted small" style={{ marginRight: "auto" }}>
+            Typing and pasting are checked; a value that breaks the rule is refused.
+          </span>
+          <button className="btn" disabled={busy} onClick={() => save(true)}>
+            No rule
+          </button>
+          <button className="btn primary" disabled={busy} onClick={() => save()}>
+            Apply
+          </button>
+        </>
+      }
+    >
+      <div className="field">
+        <label>Allowed values (one per line or separated by commas; empty: any)</label>
+        <textarea className="input" rows={4} value={values} onChange={(e) => setValues(e.target.value)} />
+      </div>
+      {ranged && (
+        <div className="grid2">
+          <div className="field">
+            <label>Minimum</label>
+            <input className="input" value={min} onChange={(e) => setMin(e.target.value)} />
+          </div>
+          <div className="field">
+            <label>Maximum</label>
+            <input className="input" value={max} onChange={(e) => setMax(e.target.value)} />
+          </div>
+        </div>
+      )}
+      <label className="small" style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 6 }}>
+        <input type="checkbox" checked={required} onChange={(e) => setRequired(e.target.checked)} /> Required (cells cannot be left empty)
+      </label>
     </Dialog>
   );
 }

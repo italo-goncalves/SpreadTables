@@ -55,6 +55,60 @@ export function buildSpec(d: any, spec: PlotSpec, theme: string) {
     ...extra,
   ];
 
+  // a fit table's plots (SPEC 17.8): the histogram with the best fitted densities, a Q–Q plot
+  if (d.mark === "fit") {
+    return {
+      ...base,
+      data: undefined,
+      layer: [
+        {
+          data: { values: d.rows },
+          mark: { type: "bar", opacity: 0.45, color: t.muted },
+          encoding: {
+            x: { field: "x0", type: "quantitative", bin: { binned: true }, title: f.x.title },
+            x2: { field: "x1" },
+            y: { field: "density", type: "quantitative", title: "density" },
+            tooltip: [{ field: "x0", title: "from", format: ",.4~g" }, { field: "x1", title: "to", format: ",.4~g" }, { field: "density", format: ",.4~g" }],
+          },
+        },
+        {
+          data: { values: d.curves },
+          mark: { type: "line", strokeWidth: 2 },
+          encoding: {
+            x: { field: "x", type: "quantitative" },
+            y: { field: "y", type: "quantitative" },
+            color: { field: "family", type: "nominal", title: "fitted", sort: d.families },
+            tooltip: [{ field: "family" }, { field: "x", format: ",.4~g" }, { field: "y", title: "density", format: ",.4~g" }],
+          },
+        },
+      ],
+    };
+  }
+  if (d.mark === "qq") {
+    const xs = d.rows.map((r: any) => r.x);
+    const lo = Math.min(...xs, ...d.rows.map((r: any) => r.y));
+    const hi = Math.max(...xs, ...d.rows.map((r: any) => r.y));
+    return {
+      ...base,
+      data: undefined,
+      layer: [
+        {
+          data: { values: [{ x: lo, y: lo }, { x: hi, y: hi }] },
+          mark: { type: "line", color: t.muted, strokeDash: [4, 4] },
+          encoding: { x: { field: "x", type: "quantitative" }, y: { field: "y", type: "quantitative" } },
+        },
+        {
+          data: { values: d.rows },
+          mark: { type: "point", filled: true, size: 22, opacity: 0.7 },
+          encoding: {
+            x: { field: "x", type: "quantitative", title: f.x.title, scale: { zero: false } },
+            y: { field: "y", type: "quantitative", title: f.y.title, scale: { zero: false } },
+            tooltip: [{ field: "x", title: f.x.title, format: ",.4~g" }, { field: "y", title: f.y.title, format: ",.4~g" }],
+          },
+        },
+      ],
+    };
+  }
   if (d.binned) {
     return {
       ...base,
@@ -83,9 +137,10 @@ export function buildSpec(d: any, spec: PlotSpec, theme: string) {
   }
   const mark = d.mark === "point" ? { type: "point", filled: true, opacity: 0.65, size: 28 } : d.mark === "box" ? { type: "boxplot", extent: 1.5 } : { type: d.mark, ...(d.mark === "line" ? { point: false, strokeWidth: 2 } : {}), ...(d.mark === "bar" ? { cornerRadiusTopLeft: 2, cornerRadiusTopRight: 2 } : {}), ...(d.mark === "area" ? { opacity: 0.6 } : {}) };
   const xType = d.mark === "bar" || d.mark === "box" ? (f.x.kind === "date" ? "temporal" : "nominal") : typeOf(f.x.kind);
+  const logScale = { type: "log", zero: false };
   const enc: any = {
-    x: { field: "x", type: xType, title: f.x.title, axis: { labelOverlap: true } },
-    y: f.y ? { field: "y", type: "quantitative", title: f.y.title } : undefined,
+    x: { field: "x", type: xType, title: f.x.title, axis: { labelOverlap: true }, ...(f.x.log && xType === "quantitative" ? { scale: logScale } : {}) },
+    y: f.y ? { field: "y", type: "quantitative", title: f.y.title, ...(f.y.log ? { scale: logScale } : {}) } : undefined,
     tooltip: d.mark === "box" ? undefined : tooltip(f.size ? [{ field: "size", title: f.size.title }] : []),
   };
   if (d.mark === "bar" && d.series?.length > 1) enc.xOffset = { field: "series" };
@@ -120,5 +175,11 @@ export function buildSpec(d: any, spec: PlotSpec, theme: string) {
     };
   }
   const m: any = multi && d.mark === "line" ? { ...mark, point: { size: 24, filled: true } } : mark;
-  return { ...base, mark: m, encoding: enc, ...(params ? { params } : {}) };
+  // dragging a box selects points (a Linked filter on the plot's table, SPEC 17.4)
+  const brushable = d.mark === "point" || d.mark === "line" || d.mark === "area";
+  const brush = brushable
+    ? [{ name: "brush", select: { type: "interval", encodings: d.mark === "point" && f.y && !(d.series?.length > 1) ? ["x", "y"] : ["x"] } }]
+    : [];
+  const all = [...(params ?? []), ...brush];
+  return { ...base, mark: m, encoding: enc, ...(all.length ? { params: all } : {}) };
 }

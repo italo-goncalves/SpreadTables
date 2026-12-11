@@ -7,6 +7,7 @@ export interface ColumnMeta {
   formula: string | null;
   formula_error: string | null;
   width: number | null;
+  rule?: ValidationRule | null;
 }
 
 export interface FormatRule {
@@ -40,6 +41,25 @@ export interface ViewState {
   rows?: { text: string; error: string | null }; // the row filter
   formats: FormatRule[];
   widths: Record<string, number>;
+  numfmt?: Record<string, NumberFormat>; // number formats by column
+  linked?: { plot: string; name: string; cols: string[] }; // filters set by selecting in a plot
+}
+
+/** How a column's numbers are shown (a view setting). */
+export interface NumberFormat {
+  decimals?: number;
+  percent?: boolean;
+  thousands?: boolean;
+  sci?: boolean;
+  unit?: string;
+}
+
+/** What a typed-in column may hold. */
+export interface ValidationRule {
+  values?: unknown[];
+  min?: unknown;
+  max?: unknown;
+  required?: boolean;
 }
 
 interface CardBase {
@@ -68,6 +88,44 @@ export interface TableMeta extends CardBase {
   import_changes: string[];
   uses: Record<string, string[]>;
   calc?: CalcTableInfo; // a calc table
+  clean?: CleanStep[]; // a Cleaned table's steps, with what each changed
+  sample?: SampleInfo; // a Sample table
+  simulation?: SimulationInfo; // a Simulation
+}
+
+export type SimInput =
+  | { kind: "cell"; card: string; col: string; row?: number | null; from: string }
+  | { kind: "resample"; card: string; from?: string | null; seed?: number; by?: string | null; block?: number | null; mode?: string };
+
+export interface SimulationInfo {
+  set: SimInput[];
+  record: { card: string; value: string; name: string }[];
+  outputs: string[];
+  solver: string | null;
+  last: { runs: number; of: number; partial: boolean; seconds: number; when: string } | null;
+  stale: boolean;
+}
+
+export interface SampleInfo {
+  n: number;
+  seed: number;
+  resample: { mode: "plain" | "strata" | "block"; by?: string; block?: number } | null;
+  corr: { cols: string[]; matrix: number[][] } | null;
+  columns: { name: string; text: string; error: string | null }[];
+}
+
+export interface CleanStep {
+  kind: "column" | "rows";
+  name?: string;
+  text?: string;
+  replace?: boolean;
+  what?: "near_duplicates" | "invalid";
+  cols?: string[];
+  keep?: "good" | "bad";
+  enabled: boolean;
+  changed: number | null;
+  removed: number | null;
+  error: string | null;
 }
 
 /** A calc table's own cells (SPEC 8.3). Rows are row labels, like the grid's row.label. */
@@ -94,6 +152,8 @@ export interface PlotSpec {
   agg: string;
   bins: number;
   points?: string[]; // line plots: y columns drawn as points only
+  xlog?: boolean; // point, line and area plots: logarithmic axes
+  ylog?: boolean;
 }
 
 export interface PlotMeta extends CardBase {
@@ -115,7 +175,21 @@ export interface CalcMeta extends CardBase {
   values: CalcValue[];
 }
 
-export type CardMeta = TableMeta | PlotMeta | CalcMeta;
+/** A calc value shown as a large number. */
+export interface TileMeta extends CardBase {
+  kind: "tile";
+  calc: string | null;
+  value: string | null;
+  fmt: NumberFormat;
+}
+
+/** Notes on the board, in Markdown. */
+export interface TextMeta extends CardBase {
+  kind: "text";
+  text: string;
+}
+
+export type CardMeta = TableMeta | PlotMeta | CalcMeta | TileMeta | TextMeta;
 
 export interface EdgeMeta {
   from: string;
