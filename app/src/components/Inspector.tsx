@@ -1,8 +1,9 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { reloadTable, reshape } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { card as getCard, cmd, useStore } from "../store";
+import { DEFAULT_PREFS, usePrefs } from "../prefs";
 import type { CalcMeta, PlotMeta, TableMeta, TextMeta } from "../types";
 import { I } from "./icons";
 import { basename } from "../paths";
@@ -830,6 +831,75 @@ function CalcInspector({ c }: { c: CalcMeta }) {
   );
 }
 
+const PANEL_MIN = 260;
+const PANEL_MAX = 1600; // CSS also holds it to 60% of the window
+
+/** The side panel, with a handle on its left edge to change its width: drag it, use the
+ *  arrow keys on it, or double-click it for the default width. The width is remembered. */
+function SidePanel({ children, onKeyDown }: { children: ReactNode; onKeyDown?: (e: React.KeyboardEvent) => void }) {
+  const width = usePrefs((s) => s.inspectorWidth);
+  const setPref = usePrefs((s) => s.setPref);
+  const panel = useRef<HTMLElement>(null);
+  const clamp = (w: number) => Math.round(Math.min(PANEL_MAX, Math.max(PANEL_MIN, w)));
+  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = panel.current;
+    if (!el || e.button !== 0) return;
+    e.preventDefault();
+    const handle = e.currentTarget;
+    handle.setPointerCapture(e.pointerId);
+    // pointer positions are in screen pixels; the panel's width is in CSS pixels
+    const scale = el.getBoundingClientRect().width / el.offsetWidth || 1;
+    const x0 = e.clientX;
+    const w0 = el.offsetWidth;
+    let w = w0;
+    document.body.classList.add("resizing-panel");
+    // the width goes straight to the element while dragging; the preference is saved once
+    const move = (ev: PointerEvent) => {
+      w = clamp(w0 + (x0 - ev.clientX) / scale);
+      el.style.width = `${w}px`;
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      document.body.classList.remove("resizing-panel");
+      setPref("inspectorWidth", Math.min(w, el.offsetWidth));
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  };
+  const onHandleKey = (e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 64 : 16;
+    const now = panel.current?.offsetWidth ?? width;
+    if (e.key === "ArrowLeft") setPref("inspectorWidth", clamp(now + step));
+    else if (e.key === "ArrowRight") setPref("inspectorWidth", clamp(now - step));
+    else if (e.key === "Home") setPref("inspectorWidth", DEFAULT_PREFS.inspectorWidth);
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  return (
+    <aside className="inspector" ref={panel} style={{ width }} onKeyDown={onKeyDown}>
+      <div
+        className="insp-resize"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Side panel width"
+        aria-valuenow={width}
+        aria-valuemin={PANEL_MIN}
+        aria-valuemax={PANEL_MAX}
+        tabIndex={0}
+        title="Drag to resize. Double-click for the default width."
+        onPointerDown={startDrag}
+        onDoubleClick={() => setPref("inspectorWidth", DEFAULT_PREFS.inspectorWidth)}
+        onKeyDown={onHandleKey}
+      />
+      <div className="insp-body">{children}</div>
+    </aside>
+  );
+}
+
 export function Inspector() {
   const selected = useStore((s) => s.selected);
   const c = useStore((s) => s.board.cards.find((x) => x.id === s.selected));
@@ -837,7 +907,7 @@ export function Inspector() {
   if (!selected || !c) {
     const nt = board.cards.filter((x) => x.kind === "table").length;
     return (
-      <aside className="inspector">
+      <SidePanel>
         <div className="insp-head">
           <h3>Board</h3>
           <div className="sub">
@@ -868,11 +938,11 @@ export function Inspector() {
         <div className="insp-sec small muted" style={{ lineHeight: 1.6 }}>
           Select a card to see its recipe, formulas, formats and change log. Click a column header to inspect the column.
         </div>
-      </aside>
+      </SidePanel>
     );
   }
   return (
-    <aside className="inspector" onKeyDown={(e) => e.stopPropagation()}>
+    <SidePanel onKeyDown={(e) => e.stopPropagation()}>
       {c.kind === "table" && <TableInspector t={c} />}
       {c.kind === "plot" && <PlotInspector p={c} />}
       {c.kind === "calc" && <CalcInspector c={c} />}
@@ -883,6 +953,6 @@ export function Inspector() {
           <div className="fx-msg err">{c.error}</div>
         </div>
       )}
-    </aside>
+    </SidePanel>
   );
 }

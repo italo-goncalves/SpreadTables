@@ -67,7 +67,14 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .app { display: grid; grid-template-rows: 44px 32px 1fr 26px; grid-template-columns: 1fr auto; height: 100%; }
 .topbar { grid-column: 1 / 3; display: flex; align-items: center; gap: 4px; padding: 0 10px; border-bottom: 1px solid var(--st-line); background: var(--st-surface); }
 .board-wrap { position: relative; min-width: 0; }
-.inspector { width: 320px; border-left: 1px solid var(--st-line); background: var(--st-surface); overflow: auto; }
+.inspector { position: relative; display: flex; flex-direction: column; min-width: 260px; max-width: 60vw; border-left: 1px solid var(--st-line); background: var(--st-surface); }
+.insp-body { flex: 1; min-height: 0; overflow: auto; }
+/* the side panel's left edge: a wide hit area, a line that lights up on hover, focus and drag */
+.insp-resize { position: absolute; z-index: 5; top: 0; bottom: 0; left: -5px; width: 9px; cursor: col-resize; touch-action: none; outline: none; }
+.insp-resize::after { content: ""; position: absolute; top: 0; bottom: 0; left: 4px; width: 1px; background: transparent; transition: background 0.12s; }
+.insp-resize:hover::after, .insp-resize:focus-visible::after, .resizing-panel .insp-resize::after { left: 3px; width: 3px; background: var(--st-green); }
+.resizing-panel, .resizing-panel * { cursor: col-resize !important; user-select: none !important; }
+@media (prefers-reduced-motion: reduce) { .insp-resize::after { transition: none; } }
 .statusbar { grid-column: 1 / 3; display: flex; align-items: center; gap: 16px; padding: 0 12px; border-top: 1px solid var(--st-line); background: var(--st-surface); color: var(--st-muted); font-size: 12px; }
 
 .wordmark { display: flex; align-items: center; gap: 8px; font-weight: 600; letter-spacing: -0.2px; font-size: 14px; margin-right: 10px; }
@@ -197,12 +204,30 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 
 /* ---- formula editor ---- */
 .fx { position: relative; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12.5px; line-height: 20px; }
-.fx pre, .fx textarea { margin: 0; padding: 5px 8px; white-space: pre-wrap; word-break: break-word; font: inherit; letter-spacing: 0; border-radius: 6px; min-height: 32px; }
-.fx pre { position: absolute; inset: 0; pointer-events: none; border: 1px solid transparent; overflow: hidden; }
-.fx textarea { position: relative; width: 100%; background: transparent; color: transparent; caret-color: var(--st-text); border: 1px solid var(--st-line); resize: none; outline: none; display: block; overflow: hidden; user-select: text; }
+/* The box: a scroller (the border) holding one block where the coloured text lies under a
+   transparent textarea; the textarea is as tall as its text, the scroller stops at
+   --fx-lines lines (2 to 10 for full boxes, 1 for compact ones) and then scrolls. */
+.fx { --fx-lines: 10; --fx-min-lines: 2; }
+.fx.compact { --fx-lines: 1; --fx-min-lines: 1; }
+.fx-scroll { border: 1px solid var(--st-line); border-radius: 6px; overflow-y: auto; scrollbar-width: none; min-height: calc(var(--fx-min-lines) * 20px + 12px); max-height: calc(var(--fx-lines) * 20px + 12px); }
+.fx-scroll::-webkit-scrollbar { display: none; }
+.fx:focus-within .fx-scroll { border-color: var(--st-green); }
+.fx.bad .fx-scroll { border-color: var(--st-danger); }
+.fx-text { position: relative; }
+.fx pre, .fx textarea { margin: 0; padding: 5px 8px; white-space: pre-wrap; word-break: break-word; font: inherit; letter-spacing: 0; border: 0; }
+.fx.scrolls pre, .fx.scrolls textarea { padding-right: 26px; }
+.fx pre { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.fx textarea { position: relative; width: 100%; min-height: calc(var(--fx-min-lines) * 20px + 10px); background: transparent; color: transparent; caret-color: var(--st-text); resize: none; outline: none; display: block; overflow: hidden; user-select: text; }
+/* small arrows on the right edge while the text is taller than the box */
+.fx-arrows { position: absolute; top: 1px; right: 1px; bottom: 1px; width: 22px; display: flex; flex-direction: column; justify-content: space-between; padding: 3px 0; pointer-events: none; }
+.fx-arrows button { pointer-events: auto; width: 22px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 4px; background: transparent; color: var(--st-muted); cursor: pointer; }
+.fx-arrows button:hover:not(:disabled) { background: var(--st-surface); color: var(--st-text); }
+.fx-arrows button:disabled { opacity: 0.3; cursor: default; }
+.fx-arrows svg { width: 10px; height: 6px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+/* keys under a formula box */
+.fx-keys { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; font-size: 11px; color: var(--st-faint); }
+.fx-keys kbd { font: inherit; font-size: 10.5px; color: var(--st-muted); border: 1px solid var(--st-line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--st-surface); }
 .fx-wrap { background: var(--st-surface-2); border-radius: 6px; }
-.fx textarea:focus { border-color: var(--st-green); }
-.fx.bad textarea { border-color: var(--st-danger); }
 .tk-column { color: var(--st-green); background: var(--st-green-chip); border-radius: 3px; }
 .tk-board { color: var(--st-orange); background: var(--st-orange-chip); border-radius: 3px; }
 .tk-func { color: var(--st-blue); }
@@ -214,7 +239,7 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .tk-errspan { text-decoration: underline wavy var(--st-danger); text-underline-offset: 3px; }
 .fx-msg { font-size: 11.5px; margin-top: 4px; min-height: 16px; }
 .fx-msg.err { color: var(--st-danger); }
-.fx-msg.ok { color: var(--st-muted); font-family: "JetBrains Mono", ui-monospace, monospace; word-break: break-all; }
+.fx-msg.ok { color: var(--st-muted); }
 .fx-suggest { position: absolute; z-index: 50; left: 0; top: 100%; margin-top: 4px; min-width: 220px; max-width: 340px; max-height: 220px; overflow: auto; background: var(--st-raised); border: 1px solid var(--st-line-strong); border-radius: 8px; box-shadow: var(--st-shadow-pop); padding: 4px; font-family: Inter, system-ui, sans-serif; }
 .fx-suggest div { padding: 4px 8px; border-radius: 4px; cursor: pointer; display: flex; justify-content: space-between; gap: 12px; }
 .fx-suggest div.on, .fx-suggest div:hover { background: var(--st-surface-2); }
@@ -435,6 +460,8 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .fx-suggest-doc .tk-func { display: block; margin-bottom: 2px; }
 .fx-msg-row { display: flex; gap: 8px; align-items: flex-start; }
 .fx-msg-row .fx-msg { flex: 1; min-width: 0; }
+.fx-msg-row .link-btn:disabled { color: var(--st-faint); cursor: default; text-decoration: none; }
+.fx-msg .link-btn { margin: 0 0 0 4px; }
 .link-btn { background: none; border: 0; padding: 0; margin-top: 4px; color: var(--st-green); font-size: 11.5px; cursor: pointer; }
 .link-btn:hover { text-decoration: underline; }
 .fn-help { max-height: 60vh; overflow: auto; }
