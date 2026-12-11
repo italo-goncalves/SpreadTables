@@ -609,6 +609,7 @@ export function FormulaDialog({ cardId, col }: { cardId: string; col?: string })
   };
   return (
     <Dialog
+      wide
       title={existing ? `Edit formula · ${existing.name}` : `New formula column · ${meta.name}`}
       foot={
         <>
@@ -627,7 +628,7 @@ export function FormulaDialog({ cardId, col }: { cardId: string; col?: string })
       </div>
       <div className="field">
         <label>Formula</label>
-        <FormulaInput value={text} onChange={setText} card={cardId} col={col} autoFocus={!!existing} onSubmit={() => ok && name.trim() && go()} onCheck={setOk} />
+        <FormulaInput value={text} onChange={setText} card={cardId} col={col} autoFocus={!!existing} onSubmit={() => ok && name.trim() && go()} onCancel={close} onCheck={setOk} />
       </div>
       <div className="muted small" style={{ lineHeight: 1.6 }}>
         Columns in <span className="tk-column mono">[brackets]</span>, other tables and calc values by name{" "}
@@ -657,6 +658,7 @@ export function RowFilterDialog({ cardId }: { cardId: string }) {
   };
   return (
     <Dialog
+      wide
       title={
         <>
           Filter rows <span className="muted">· {meta.name}</span>
@@ -681,7 +683,7 @@ export function RowFilterDialog({ cardId }: { cardId: string }) {
       {current?.error && <div className="notice err">This row filter has an error and hides nothing: {current.error}</div>}
       <div className="field">
         <label>Show the rows where this is true</label>
-        <FormulaInput value={text} onChange={setText} card={cardId} autoFocus onSubmit={() => ok && !empty && apply(text)} onCheck={setOk} />
+        <FormulaInput value={text} onChange={setText} card={cardId} autoFocus onSubmit={() => ok && !empty && apply(text)} onCancel={close} onCheck={setOk} />
       </div>
       <div className="muted small" style={{ lineHeight: 1.6 }}>
         Combine conditions with <span className="tk-keyword mono">and</span> / <span className="tk-keyword mono">or</span>; aggregates use the whole column. Example:{" "}
@@ -736,6 +738,7 @@ export function FormatDialog({ cardId, col }: { cardId: string; col?: string }) 
   };
   return (
     <Dialog
+      wide
       title={`Conditional format · ${meta.name}`}
       foot={
         <>
@@ -834,7 +837,7 @@ export function FormatDialog({ cardId, col }: { cardId: string; col?: string }) 
       {kind === "formula" && (
         <div className="field">
           <label>Highlight where this is true</label>
-          <FormulaInput value={text} onChange={setText} card={cardId} />
+          <FormulaInput value={text} onChange={setText} card={cardId} onCancel={close} />
         </div>
       )}
     </Dialog>

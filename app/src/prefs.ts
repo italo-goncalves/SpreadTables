@@ -10,6 +10,7 @@ export interface Prefs {
   minimap: boolean;
   snapToGrid: boolean;
   zoomSpeed: number; // 0.5 .. 2
+  inspectorWidth: number; // px at interface size 100%, the side panel's width
 }
 
 /** px, grid cells and headers (the interface size scales it with everything else) */
@@ -22,6 +23,7 @@ export const DEFAULT_PREFS: Prefs = {
   minimap: true,
   snapToGrid: false,
   zoomSpeed: 1,
+  inspectorWidth: 320,
 };
 
 const KEY = "st-prefs";

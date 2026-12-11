@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { kernel } from "../kernel/client";
 import { useStore } from "../store";
 import type { FuncParam } from "../types";
@@ -78,6 +78,11 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
   const [caret, setCaret] = useState(0);
   const [sugIdx, setSugIdx] = useState(0);
   const [focused, setFocused] = useState(false);
+  // Esc closes the suggestion list until the text or the caret moves again
+  const [sugHidden, setSugHidden] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
+  const [edge, setEdge] = useState({ up: false, down: false });
+  const [copied, setCopied] = useState(false);
   const board = useStore((s) => s.board);
   const hello = useStore((s) => s.hello);
 
@@ -114,7 +119,7 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
 
   // suggestions for the token under the caret
   const suggestions: { list: Suggestion[]; from: number; to: number } = useMemo(() => {
-    if (!focused) return { list: [], from: 0, to: 0 };
+    if (!focused || sugHidden) return { list: [], from: 0, to: 0 };
     const toks = lex(value);
     const t = toks.find((x) => x.start < caret && x.end >= caret);
     if (!t) return { list: [], from: 0, to: 0 };
@@ -164,9 +169,87 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
       return { list: list.slice(0, 40), from: t.start, to: t.end };
     }
     return { list: [], from: 0, to: 0 };
-  }, [value, caret, focused, board, card, col, hello, fnSet, fn]);
+  }, [value, caret, focused, sugHidden, board, card, col, hello, fnSet, fn]);
 
   useEffect(() => setSugIdx(0), [suggestions.list.length, suggestions.from]);
+  useEffect(() => setSugHidden(false), [value, caret]);
+
+  // The box grows with the text up to its line limit (CSS max-height), then its scroller
+  // scrolls; the coloured text and the textarea sit in one block, so they scroll together.
+  const updateEdges = useCallback(() => {
+    const s = scroller.current;
+    if (!s) return;
+    const up = s.scrollTop > 0;
+    const down = s.scrollTop + s.clientHeight < s.scrollHeight - 1;
+    setEdge((e) => (e.up === up && e.down === down ? e : { up, down }));
+  }, []);
+  const fit = useCallback(() => {
+    const t = ta.current;
+    if (!t) return;
+    t.style.height = "auto";
+    t.style.height = `${t.scrollHeight}px`;
+    updateEdges();
+  }, [updateEdges]);
+  useLayoutEffect(fit, [value, fit]);
+
+  // keep the caret in view while typing or moving it: the coloured copy of the text has the
+  // same layout as the textarea, so a range at the caret's character gives its line
+  useLayoutEffect(() => {
+    const s = scroller.current;
+    const p = pre.current;
+    if (!s || !p || document.activeElement !== ta.current || s.scrollHeight <= s.clientHeight) return;
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    let left = caret;
+    let node: Text | null = null;
+    while (walker.nextNode()) {
+      const t = walker.currentNode as Text;
+      if (left <= t.length) {
+        node = t;
+        break;
+      }
+      left -= t.length;
+    }
+    if (!node) return;
+    const r = document.createRange();
+    r.setStart(node, left);
+    r.setEnd(node, Math.min(left + 1, node.length));
+    const rect = r.getClientRects()[0] ?? r.getBoundingClientRect();
+    const box = s.getBoundingClientRect();
+    const scale = box.height / s.offsetHeight || 1; // screen pixels per CSS pixel
+    const top = (rect.top - box.top) / scale + s.scrollTop;
+    const bottom = top + rect.height / scale;
+    if (top < s.scrollTop + 4) s.scrollTop = Math.max(0, top - 6);
+    else if (bottom > s.scrollTop + s.clientHeight - 4) s.scrollTop = bottom - s.clientHeight + 6;
+    updateEdges();
+  }, [value, caret, updateEdges]);
+  useEffect(() => {
+    const s = scroller.current;
+    if (!s) return;
+    // the width changes the wrapping: a resized dialog or side panel
+    const ro = new ResizeObserver(() => fit());
+    ro.observe(s);
+    return () => ro.disconnect();
+  }, [fit]);
+  const scrollLines = (n: number) => {
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    scroller.current?.scrollBy({ top: n * 20, behavior: reduce ? "auto" : "smooth" });
+  };
+  const copy = () => {
+    navigator.clipboard
+      .writeText(value)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1500);
+      })
+      .catch(() => {});
+  };
+  const showError = (start: number, end: number) => {
+    const t = ta.current;
+    if (!t) return;
+    t.focus();
+    t.setSelectionRange(start, end);
+    setCaret(start);
+  };
 
   function accept(s: Suggestion) {
     const v = value.slice(0, suggestions.from) + s.insert + value.slice(suggestions.to);
@@ -196,6 +279,12 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
         e.preventDefault();
         return;
       }
+      if (e.key === "Escape") {
+        setSugHidden(true);
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
     }
     if (e.key === "F1") {
       // help, opened at the function the caret is in
@@ -208,7 +297,9 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
       e.preventDefault();
       onSubmit?.();
     } else if (e.key === "Escape") {
-      onCancel?.();
+      // with no cancel of its own, Esc belongs to what holds the box (a dialog closes)
+      if (!onCancel) return;
+      onCancel();
     }
     e.stopPropagation();
   }
@@ -229,30 +320,50 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
   const err = check && !check.ok ? check.error : null;
   const sel = suggestions.list[sugIdx];
   const selDoc = sel && (sel.what === "board function" || hello?.functions[sel.label]) ? fnDoc(sel.label.split("(")[0]) : null;
+  const scrolls = !compact && (edge.up || edge.down);
   return (
     <div>
-      <div className={`fx fx-wrap${err ? " bad" : ""}`} onMouseMove={onMouseMove} onMouseLeave={() => setTip(null)}>
+      <div
+        className={`fx fx-wrap${err ? " bad" : ""}${compact ? " compact" : ""}${scrolls ? " scrolls" : ""}`}
+        onMouseMove={onMouseMove}
+        onMouseLeave={() => setTip(null)}
+      >
         {tip && <FnTip doc={tip.doc} x={tip.x} y={tip.y} />}
-        <pre aria-hidden ref={pre}>{highlight(value, err ? [err.start, Math.max(err.end, err.start + 1)] : null)}</pre>
-        <textarea
-          ref={ta}
-          value={value}
-          rows={compact ? 1 : 2}
-          spellCheck={false}
-          placeholder={placeholder}
-          onChange={(e) => {
-            onChange(e.target.value);
-            setCaret(e.target.selectionStart);
-          }}
-          onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
-          onKeyDown={onKeyDown}
-          onFocus={() => setFocused(true)}
-          onBlur={() => {
-            setTimeout(() => setFocused(false), 120);
-            // not when the whole window loses focus: the edit goes on when the user comes back
-            if (submitOnBlur && document.hasFocus()) onSubmit?.();
-          }}
-        />
+        <div className="fx-scroll" ref={scroller} onScroll={() => (setTip(null), updateEdges())}>
+          <div className="fx-text">
+            <pre aria-hidden ref={pre}>{highlight(value, err ? [err.start, Math.max(err.end, err.start + 1)] : null)}</pre>
+            <textarea
+              ref={ta}
+              value={value}
+              rows={1}
+              spellCheck={false}
+              placeholder={placeholder}
+              aria-invalid={!!err}
+              onChange={(e) => {
+                onChange(e.target.value);
+                setCaret(e.target.selectionStart);
+              }}
+              onSelect={(e) => setCaret((e.target as HTMLTextAreaElement).selectionStart)}
+              onKeyDown={onKeyDown}
+              onFocus={() => setFocused(true)}
+              onBlur={() => {
+                setTimeout(() => setFocused(false), 120);
+                // not when the whole window loses focus: the edit goes on when the user comes back
+                if (submitOnBlur && document.hasFocus()) onSubmit?.();
+              }}
+            />
+          </div>
+        </div>
+        {scrolls && (
+          <div className="fx-arrows">
+            <button type="button" tabIndex={-1} aria-label="Scroll the formula up" title="Scroll up" disabled={!edge.up} onMouseDown={(e) => e.preventDefault()} onClick={() => scrollLines(-3)}>
+              <svg viewBox="0 0 10 6" aria-hidden><path d="M1 5l4-4 4 4" /></svg>
+            </button>
+            <button type="button" tabIndex={-1} aria-label="Scroll the formula down" title="Scroll down" disabled={!edge.down} onMouseDown={(e) => e.preventDefault()} onClick={() => scrollLines(3)}>
+              <svg viewBox="0 0 10 6" aria-hidden><path d="M1 1l4 4 4-4" /></svg>
+            </button>
+          </div>
+        )}
         {suggestions.list.length > 0 && (
           <div className="fx-suggest">
             {suggestions.list.map((s, i) => (
@@ -275,14 +386,48 @@ export function FormulaInput({ value, onChange, onSubmit, onCancel, card, col, a
         )}
       </div>
       {!compact && (
-        <div className="fx-msg-row">
-          <div className={`fx-msg ${err ? "err" : "ok"}`}>
-            {err ? err.message : check?.ok ? (check.code ? `pandas: ${check.code}` : "✓ The formula is valid.") : " "}
+        <>
+          <div className="fx-msg-row">
+            <div className={`fx-msg ${err ? "err" : "ok"}`} role="status">
+              {err ? (
+                <>
+                  {err.message}{" "}
+                  <button type="button" className="link-btn" onClick={() => showError(err.start, Math.max(err.end, err.start + 1))}>
+                    Show where
+                  </button>
+                </>
+              ) : check?.ok ? (
+                "✓ Valid formula"
+              ) : (
+                " "
+              )}
+            </div>
+            <button type="button" className="link-btn" disabled={!value.trim()} title="Copy the formula text" onClick={copy}>
+              {copied ? "Copied" : "Copy"}
+            </button>
+            <button type="button" className="link-btn" title="Every function by category (F1)" onClick={() => openFunctionHelp(callAt(value, caret) ?? undefined)}>
+              Functions
+            </button>
           </div>
-          <button type="button" className="link-btn" title="Every function by category (F1)" onClick={() => openFunctionHelp(callAt(value, caret) ?? undefined)}>
-            Functions
-          </button>
-        </div>
+          <div className="fx-keys">
+            {onSubmit && (
+              <span>
+                <kbd>Enter</kbd> save
+              </span>
+            )}
+            <span>
+              <kbd>Shift</kbd>+<kbd>Enter</kbd> new line
+            </span>
+            {onCancel && (
+              <span>
+                <kbd>Esc</kbd> cancel
+              </span>
+            )}
+            <span>
+              <kbd>F1</kbd> function help
+            </span>
+          </div>
+        </>
       )}
       {compact && err && <div className="fx-msg err">{err.message}</div>}
     </div>
