@@ -108,6 +108,8 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .react-flow__controls-button { background: var(--st-surface) !important; border-bottom: 1px solid var(--st-line) !important; fill: var(--st-text) !important; }
 .react-flow__controls-button:hover { background: var(--st-surface-2) !important; }
 .react-flow__controls-button { color: var(--st-text); font-size: 15px; }
+.react-flow__controls-button.snap-toggle svg { width: 14px; height: 14px; max-width: none; max-height: none; fill: none !important; }
+.react-flow__controls-button.snap-toggle.on { color: var(--st-green); background: var(--st-green-chip) !important; }
 .react-flow__node { cursor: default; }
 /* the board's zoom, drawn with CSS zoom so cards stay sharp (Board.tsx ViewportZoom) */
 .board-wrap .react-flow__viewport { transform: none !important; translate: var(--vp-x, 0) var(--vp-y, 0); zoom: var(--vp-zoom, 1); }

@@ -40,5 +40,6 @@ export const I = {
   arrange: P("M3 4h6v5H3z|M15 4h6v5h-6z|M9 16h6v5H9z|M9 6.5h6|M6 9v4.5h12V9|M12 13.5V16"),
   target: P("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z|M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z|M12 1v3|M12 20v3|M1 12h3|M20 12h3"),
   note: P("M5 3h10l4 4v14H5z|M15 3v4h4|M8 11h8|M8 15h8|M8 19h5"),
+  magnet: P("M6 4v7a6 6 0 0 0 12 0V4h-4v7a2 2 0 0 1-4 0V4z|M6 8h4|M14 8h4"),
   brush: P("M14 4l6 6-9 9H5v-6z|M12 6l6 6"),
 };

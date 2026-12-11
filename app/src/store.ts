@@ -64,6 +64,8 @@ interface Store {
   hello: Hello | null;
   kernelState: KernelState;
   selected: string | null;
+  /** Cards picked together with Shift+click, moved as one; empty when one card or none is picked. */
+  group: string[];
   selectedCol: { card: string; col: string } | null;
   highlight: { card: string; cols: string[] } | null; // lineage hover
   dialog: DialogState;
@@ -96,6 +98,7 @@ export const useStore = create<Store>((set) => ({
   hello: null,
   kernelState: "connecting",
   selected: null,
+  group: [],
   selectedCol: null,
   highlight: null,
   dialog: null,
