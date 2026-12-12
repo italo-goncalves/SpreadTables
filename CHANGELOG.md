@@ -2,6 +2,29 @@
 
 Releases are tags on `main`; installers are attached to each GitHub release.
 
+## v0.3.0 (2026-12-11)
+
+### Added
+- **Column tools in the format bar:** every action of the column menu has its own button:
+  sort ascending, descending, by several columns and clear; filter; rename; insert left
+  and right; formula column; conditional format; count duplicates; clean; fit
+  distributions; statistics; delete. The bar wraps onto a second line on narrow cards.
+- **Sort by several columns:** a small box to choose the columns, their order and the
+  direction of each, also in the column menu.
+- **Long descriptions for board functions,** in Markdown, under the one-line description:
+  double-click to edit, click outside to see it rendered. Clicking a board function in
+  Formula functions (F1) opens it.
+- **Arrow highlight:** hovering a card highlights its arrows; hovering an arrow or its
+  label highlights that arrow.
+
+### Changed
+- The solver objective is chosen in two steps: a calc card, then one of its values.
+
+### Fixed
+- A plot that lost a column now draws again when Undo brings the column back.
+- Number formats (%, 1,000, 1e3, decimals) show on every visible row at once, not only on
+  rows loaded later.
+
 ## v0.2.0 (2026-12-11)
 
 ### Added
