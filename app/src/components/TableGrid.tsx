@@ -64,7 +64,7 @@ function fitWidths(cardId: string, cols: ColumnMeta[], rows: Row[]) {
 const summaries = new Map<string, { version: number; data: Record<string, any> }>();
 
 export function viewKey(m: TableMeta) {
-  return `${m.epoch}|${usePrefs.getState().digits}|${m.version}|${JSON.stringify(m.view.sort)}|${JSON.stringify(m.view.filters)}|${m.view.rows?.text ?? ""}|${JSON.stringify(m.view.formats)}`;
+  return `${m.epoch}|${usePrefs.getState().digits}|${m.version}|${JSON.stringify(m.view.sort)}|${JSON.stringify(m.view.filters)}|${m.view.rows?.text ?? ""}|${JSON.stringify(m.view.formats)}|${JSON.stringify(m.view.numfmt ?? {})}`;
 }
 
 let lastEpoch = "";

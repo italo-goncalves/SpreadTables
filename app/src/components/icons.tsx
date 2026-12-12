@@ -42,4 +42,17 @@ export const I = {
   note: P("M5 3h10l4 4v14H5z|M15 3v4h4|M8 11h8|M8 15h8|M8 19h5"),
   magnet: P("M6 4v7a6 6 0 0 0 12 0V4h-4v7a2 2 0 0 1-4 0V4z|M6 8h4|M14 8h4"),
   brush: P("M14 4l6 6-9 9H5v-6z|M12 6l6 6"),
+  // column tools (format bar)
+  sortAsc: P("M7 4v16|m4 16 3 4 3-4|M13 6h3|M13 11h5|M13 16h7"),
+  sortDesc: P("M7 4v16|m4 16 3 4 3-4|M13 6h7|M13 11h5|M13 16h3"),
+  sortMany: P("M6 4v16|m3 16 3 4 3-4|M12 5h8|M12 10h8|M12 15h4|M17.5 15h2.5|M12 20h4"),
+  sortOff: P("M7 4v16|m4 16 3 4 3-4|m14 9 6 6|m20 9-6 6"),
+  filterOff: P("M4 5h11l-4 5v6l-2 1v-7z|m16 13 5 5|m21 13-5 5"),
+  rename: P("M4 20h4L19 9l-4-4L4 16z|M13 7l4 4"),
+  colLeft: P("M14 4h6v16h-6z|M4 12h7|M7.5 8.5v7"),
+  colRight: P("M4 4h6v16H4z|M13 12h7|M16.5 8.5v7"),
+  palette: P("M12 3a9 9 0 0 0 0 18c1.5 0 2-1 2-2s-1-1.5-1-2.5S14 15 15.5 15H18a3 3 0 0 0 3-3 9 9 0 0 0-9-9z|M7.5 11h.01|M10 7h.01|M14.5 7h.01|M17 10.5h.01"),
+  dupes: P("M4 6h10|M4 11h10|M4 16h6|M17 14h4|M17 18h4"),
+  clean: P("M14 3l-4 9|M6 13h10l1 8H5z|M9 17v4|M13 17v4"),
+  curve: P("M3 20h18|M4 19c3 0 4-13 8-13s5 13 8 13"),
 };

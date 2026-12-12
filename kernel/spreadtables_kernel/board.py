@@ -333,7 +333,9 @@ class Board:
         self.namespace_hook: Callable[[dict], None] | None = None
         self.epoch = uuid.uuid4().hex[:12]   # changes whenever a different board is loaded
         # board-level state (undo keys "@functions" and "@solvers")
-        self.functions: dict[str, dict] = {}   # id -> {"id","name","params","ast","text","doc","next_param"}
+        # id -> {"id","name","params","ast","text","doc","notes","next_param"}; doc is a one-line
+        # description, notes a longer one in Markdown
+        self.functions: dict[str, dict] = {}
         self.next_func = 0
         self.solvers: dict[str, dict] = {}     # id -> solver setup (see solver.py)
         self.next_solver = 0
@@ -2624,7 +2626,7 @@ class Board:
                 self.functions[fid] = saved
         return ast
 
-    def cmd_define_function(self, name: str, params: list[dict], text: str, doc: str = "") -> dict:
+    def cmd_define_function(self, name: str, params: list[dict], text: str, doc: str = "", notes: str = "") -> dict:
         self.touch("@functions")
         self.next_func += 1
         fid = f"u{self.next_func}"
@@ -2632,12 +2634,12 @@ class Board:
         fname = self._check_function_name(name)
         ps = self._check_params(params, fdef)
         ast = self.parse_function_body(text, ps, fid, fname)
-        fdef.update(name=fname, params=ps, ast=ast, text=text, doc=doc or "")
+        fdef.update(name=fname, params=ps, ast=ast, text=text, doc=doc or "", notes=notes or "")
         self.functions[fid] = fdef
         return {"function": fid, "name": fname}
 
     def cmd_edit_function(self, function: str, name: str | None = None, params: list[dict] | None = None,
-                          text: str | None = None, doc: str | None = None) -> dict:
+                          text: str | None = None, doc: str | None = None, notes: str | None = None) -> dict:
         if function not in self.functions:
             raise CommandError("That function no longer exists.")
         self.touch("@functions")
@@ -2653,6 +2655,8 @@ class Board:
             f["text"] = body
         if doc is not None:
             f["doc"] = doc
+        if notes is not None:
+            f["notes"] = notes
         self.functions[function] = f
         for u in users_before | self.function_users({function}):
             self.mark_dirty(u)
@@ -2680,7 +2684,7 @@ class Board:
             except Exception:  # noqa: BLE001
                 text = f.get("text", "")
             out.append({"id": fid, "name": f["name"], "params": f["params"], "text": text, "doc": f.get("doc", ""),
-                        "users": sorted(self.cards[u].name for u in self.function_users({fid}))})
+                        "notes": f.get("notes", ""), "users": sorted(self.cards[u].name for u in self.function_users({fid}))})
         return out
 
     # -- solver

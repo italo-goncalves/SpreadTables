@@ -211,7 +211,8 @@ export interface FuncMeta {
   name: string;
   params: FuncParam[];
   text: string;
-  doc: string;
+  doc: string; // one-line description
+  notes: string; // long description, Markdown
   users: string[];
 }
 

@@ -256,6 +256,9 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .dialog-body { padding: 16px; overflow: auto; }
 .dialog-foot { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--st-line); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+/* the solver objective: a calc card, then one of its values; they wrap when the dialog is narrow */
+.obj-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+.obj-pick > select { flex: 1 1 9em; min-width: 0; }
 .colpick { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; background: var(--st-surface-2); border: 1px solid var(--st-line); border-radius: 6px; min-height: 34px; max-height: 140px; overflow: auto; }
 .colpick button { min-height: 24px; padding: 0 8px; border-radius: 11px; border: 1px solid var(--st-line-strong); background: transparent; cursor: pointer; font-size: 12px; }
 .colpick button.on { background: var(--st-green-chip); color: var(--st-green); border-color: var(--st-green); }
@@ -471,6 +474,14 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .fn-help h4 { margin: 14px 0 6px; }
 .fn-help-row { display: grid; grid-template-columns: minmax(180px, 38%) 1fr; gap: 12px; padding: 6px 0; border-top: 1px solid var(--st-line); font-size: 12.5px; }
 .fn-help-row .tk-func { word-break: break-word; }
+.fn-help-row.has-notes { cursor: pointer; border-radius: 4px; }
+.fn-help-row.has-notes:hover { background: var(--st-surface-2); }
+.fn-help-caret { display: inline-block; width: 1.1em; color: var(--st-muted); }
+.fn-help-notes { grid-column: 1 / -1; margin: 2px 0 6px 1.1em; padding: 8px 12px; border-left: 2px solid var(--st-green); background: var(--st-surface-2); border-radius: 0 6px 6px 0; cursor: auto; }
+/* a board function's long description: rendered Markdown, a text box while edited */
+.md-notes { min-height: 8em; max-height: 40vh; overflow: auto; padding: 8px 10px; border: 1px dashed var(--st-line-strong); border-radius: 6px; cursor: text; }
+.md-notes:hover { border-color: var(--st-green); }
+.md-notes-edit { min-height: 12em; max-height: 50vh; resize: vertical; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12.5px; line-height: 1.5; }
 
 /* a card being recomputed: a small spinner in its bottom-right corner */
 .busy-spinner { position: absolute; right: 8px; bottom: 8px; width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--st-orange) 25%, transparent); border-top-color: var(--st-orange); animation: busy-spin 0.8s linear infinite; z-index: 6; pointer-events: none; }
@@ -479,7 +490,7 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .status-dot.busy { background: var(--st-orange); }
 
 /* format bar: under a table card's header while columns are selected */
-.format-bar { display: flex; align-items: center; gap: 2px; height: 30px; padding: 0 6px; border-bottom: 1px solid var(--st-line); background: var(--st-surface); flex: none; overflow: hidden; font-size: 12px; }
+.format-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-height: 30px; padding: 3px 6px; border-bottom: 1px solid var(--st-line); background: var(--st-surface); flex: none; font-size: 12px; }
 .format-bar .btn { height: 24px; font-size: 11.5px; padding: 0 6px; }
 .format-bar .btn.icon { width: auto; min-width: 26px; padding: 0 5px; }
 .format-bar .btn.on { background: var(--st-green-chip, var(--st-surface-2)); color: var(--st-green); border-color: var(--st-line); }
@@ -487,6 +498,12 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .format-bar .fb-unit { width: 56px; height: 24px; padding: 0 6px; font-size: 11.5px; }
 .format-bar .fb-kind { height: 24px; padding: 0 4px; font-size: 11.5px; width: auto; }
 .format-bar .sep { width: 1px; height: 16px; background: var(--st-line); margin: 0 4px; }
+.format-bar .btn svg { width: 15px; height: 15px; }
+/* the multi-column sort box */
+.sort-pop { width: auto; min-width: 300px; max-width: min(460px, 94vw); }
+.sort-keys { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.sort-keys li { display: grid; grid-template-columns: 2.6em minmax(8em, 1fr) auto auto auto; gap: 6px; align-items: center; }
+.sort-keys .sort-dir { width: auto; }
 .choice-editor { min-width: 180px; background: var(--st-raised); border: 1px solid var(--st-line-strong); border-radius: 6px; box-shadow: var(--st-shadow-pop); padding: 4px; }
 .choice-editor .input { width: 100%; height: 26px; }
 .choice-list { max-height: 180px; overflow: auto; margin-top: 4px; font-size: 12.5px; }

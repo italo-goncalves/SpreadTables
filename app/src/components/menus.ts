@@ -2,7 +2,7 @@ import { countDuplicates, newPlot, reshape } from "../actions";
 import { cmd, MenuItem, useStore } from "../store";
 import type { ColumnMeta, TableMeta } from "../types";
 
-function prompt(title: string, label: string, value: string, ok: string, onOk: (v: string) => void) {
+export function prompt(title: string, label: string, value: string, ok: string, onOk: (v: string) => void) {
   useStore.setState({ dialog: { kind: "prompt", title, label, value, ok, onOk } });
 }
 
@@ -18,6 +18,13 @@ export function columnMenu(meta: TableMeta, c: ColumnMeta): MenuItem[] {
       hint: "Shift",
       disabled: !sort.length || sort.some(([k]) => k === c.id),
       onClick: () => cmd("sort", { card: meta.id, keys: [...sort, [c.id, true]] }),
+    },
+    {
+      label: "Sort by several columns…",
+      onClick: () => {
+        const m = useStore.getState().menu;
+        useStore.setState({ dialog: { kind: "sort", card: meta.id, cols: [c.id], x: m?.x ?? 200, y: m?.y ?? 200 } });
+      },
     },
     { label: "Clear sort", disabled: !sort.length, onClick: () => cmd("clear_sort", { card: meta.id }) },
     "-",

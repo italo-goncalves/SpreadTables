@@ -30,7 +30,7 @@ from .edits import EditError
 from .formula import FormulaError
 from .recipes import RecipeError
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 USER_ERRORS = (CommandError, FormulaError, RecipeError, EditError, fileio.FileError, N.NameError_,
                FileNotFoundError, PermissionError, ValueError, KeyError)
 
