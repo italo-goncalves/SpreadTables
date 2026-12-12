@@ -448,6 +448,11 @@ export function SolverDialog({ objective, solver }: { objective?: { card: string
   const set = (p: Partial<SolverSetup>) => setSetup((s) => ({ ...s, ...p }));
   const objKey = `${setup.objective.card}|${setup.objective.value}`;
   const objVal = values.find((v) => v.card === setup.objective.card && v.id === setup.objective.value);
+  const objCard = calcs.find((c) => c.id === setup.objective.card);
+  const pickObjective = (card: string, value: string) => {
+    setSetup({ ...emptySetup({ card, value }), method: setup.method, max_seconds: setup.max_seconds });
+    setResult(null);
+  };
 
   // tables the objective depends on
   useEffect(() => {
@@ -563,27 +568,42 @@ export function SolverDialog({ objective, solver }: { objective?: { card: string
       )}
       <div className="grid2">
         <div className="field">
-          <label>Objective (a calc value)</label>
-          <select
-            className="input"
-            value={objKey}
-            onChange={(e) => {
-              const [card, value] = e.target.value.split("|");
-              setSetup({ ...emptySetup({ card, value }), method: setup.method, max_seconds: setup.max_seconds });
-              setResult(null);
-            }}
-          >
-            {!objVal && <option value={objKey}>—</option>}
-            {calcs.map((c) => (
-              <optgroup key={c.id} label={c.name}>
-                {c.values.map((v) => (
-                  <option key={v.id} value={`${c.id}|${v.id}`}>
-                    {v.name}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
+          <label htmlFor="solver-obj-card">Objective: a calc card, then one of its values</label>
+          <div className="obj-pick">
+            <select
+              id="solver-obj-card"
+              className="input"
+              aria-label="Calc card of the objective"
+              value={objCard ? objCard.id : ""}
+              onChange={(e) => {
+                // a calc card picked: its first value is the objective until another is chosen
+                const c = calcs.find((x) => x.id === e.target.value);
+                pickObjective(c?.id ?? "", c?.values[0]?.id ?? "");
+              }}
+            >
+              {!objCard && <option value="">{calcs.length ? "Choose a calc card" : "No calc cards"}</option>}
+              {calcs.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <select
+              className="input"
+              aria-label="Objective value"
+              disabled={!objCard || !objCard.values.length}
+              title={!objCard ? "Choose a calc card first" : !objCard.values.length ? "This calc card has no values" : undefined}
+              value={objVal ? objKey : ""}
+              onChange={(e) => pickObjective(objCard!.id, e.target.value.split("|")[1])}
+            >
+              {!objVal && <option value="">{objCard && !objCard.values.length ? "No values" : "Choose a value"}</option>}
+              {objCard?.values.map((v) => (
+                <option key={v.id} value={`${objCard.id}|${v.id}`}>
+                  {v.name}
+                </option>
+              ))}
+            </select>
+          </div>
           {objVal && (
             <div className="muted small mono" title={objVal.text}>
               now {objVal.error ? "error" : fmt(typeof objVal.value === "number" ? objVal.value : null)} · {objVal.text}
