@@ -68,6 +68,8 @@ interface Store {
   group: string[];
   selectedCol: { card: string; col: string } | null;
   highlight: { card: string; cols: string[] } | null; // lineage hover
+  /** The card or arrow under the pointer on the board: its arrows are drawn highlighted. */
+  hover: { card?: string; edge?: string } | null;
   dialog: DialogState;
   menu: MenuState | null;
   toasts: Toast[];
@@ -101,6 +103,7 @@ export const useStore = create<Store>((set) => ({
   group: [],
   selectedCol: null,
   highlight: null,
+  hover: null,
   dialog: null,
   menu: null,
   toasts: [],
@@ -286,6 +289,7 @@ kernel.on("board", (b: BoardMeta) => {
       progress: {},
       selection: null,
       highlight: null,
+      hover: null,
       selected: ok(ui.selected) ? ui.selected : null,
       selectedCol: ui.selectedCol && ok(ui.selectedCol.card) ? ui.selectedCol : null,
       showStats: ui.showStats,
