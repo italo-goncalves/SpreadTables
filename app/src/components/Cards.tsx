@@ -407,7 +407,9 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
         onMouseEnter={() => c.input && useStore.setState({ highlight: { card: c.input, cols: hostCols.current } })}
         onMouseLeave={() => useStore.setState({ highlight: null })}
       >
-        {err ? <div className="card-error">{err}</div> : <div ref={host} style={{ width: "100%", height: "100%" }} />}
+        {/* the drawing area stays while an error shows, so the plot can draw again once the error goes (say an undone column delete) */}
+        {err && <div className="card-error">{err}</div>}
+        <div ref={host} style={{ width: "100%", height: "100%", display: err ? "none" : undefined }} />
       </div>
       {note && <div className="plot-note">{note}</div>}
     </Shell>
