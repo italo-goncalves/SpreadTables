@@ -1,5 +1,6 @@
 // Dialogs for blank tables, board functions and the solver.
 import { useEffect, useMemo, useState } from "react";
+import { MarkdownNotes } from "../components/MarkdownNotes";
 import { NumberField } from "../components/NumberField";
 import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
@@ -208,17 +209,18 @@ interface Draft {
   id: string | null;
   name: string;
   doc: string;
+  notes: string;
   params: FuncParam[];
   text: string;
 }
 
-const blankDraft = (): Draft => ({ id: null, name: "", doc: "", params: [{ name: "x", kind: "number" }], text: "=" });
+const blankDraft = (): Draft => ({ id: null, name: "", doc: "", notes: "", params: [{ name: "x", kind: "number" }], text: "=" });
 
 /** A new function: the one left unsaved earlier in this session, if any. */
-const newDraft = (): Draft => recall<Draft>("functions.new") ?? blankDraft();
+const newDraft = (): Draft => ({ ...blankDraft(), ...recall<Draft>("functions.new") });
 
 function draftOf(f: FuncMeta): Draft {
-  return { id: f.id, name: f.name, doc: f.doc, params: f.params.map((p) => ({ ...p })), text: f.text };
+  return { id: f.id, name: f.name, doc: f.doc, notes: f.notes ?? "", params: f.params.map((p) => ({ ...p })), text: f.text };
 }
 
 export function FunctionsDialog({ initial }: { initial: string | null }) {
@@ -249,8 +251,8 @@ export function FunctionsDialog({ initial }: { initial: string | null }) {
     setBusy(true);
     const params = draft.params.map((p) => ({ id: p.id, name: p.name.trim(), kind: p.kind }));
     const r = draft.id
-      ? await cmd<{ name: string }>("edit_function", { function: draft.id, name: draft.name, params, text: draft.text, doc: draft.doc })
-      : await cmd<{ function: string; name: string }>("define_function", { name: draft.name, params, text: draft.text, doc: draft.doc });
+      ? await cmd<{ name: string }>("edit_function", { function: draft.id, name: draft.name, params, text: draft.text, doc: draft.doc, notes: draft.notes })
+      : await cmd<{ function: string; name: string }>("define_function", { name: draft.name, params, text: draft.text, doc: draft.doc, notes: draft.notes });
     setBusy(false);
     if (r) {
       toast("ok", `${r.name} saved`);
@@ -309,7 +311,7 @@ export function FunctionsDialog({ initial }: { initial: string | null }) {
               <input className="input mono" autoFocus={!draft.id} value={draft.name} onChange={(e) => set({ name: e.target.value })} placeholder="e.g. FIRST_ORDER" />
             </div>
             <div className="field">
-              <label>Description</label>
+              <label>Short description (one line, shown in tooltips)</label>
               <input className="input" value={draft.doc} onChange={(e) => set({ doc: e.target.value })} placeholder="optional" />
             </div>
           </div>
@@ -365,6 +367,15 @@ export function FunctionsDialog({ initial }: { initial: string | null }) {
                 {saved.users.length ? `Used by ${saved.users.join(", ")}.` : "Not used yet."}
               </>
             )}
+          </div>
+          <div className="field" style={{ marginTop: 12 }}>
+            <label>Long description: what it computes, its variables, units, sources (Markdown)</label>
+            <MarkdownNotes
+              label="Long description"
+              value={draft.notes}
+              onChange={(notes) => set({ notes })}
+              placeholder="Double-click to write a longer description in Markdown. It shows in Formula functions (F1) when this function is clicked."
+            />
           </div>
         </div>
       </div>

@@ -474,6 +474,14 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .fn-help h4 { margin: 14px 0 6px; }
 .fn-help-row { display: grid; grid-template-columns: minmax(180px, 38%) 1fr; gap: 12px; padding: 6px 0; border-top: 1px solid var(--st-line); font-size: 12.5px; }
 .fn-help-row .tk-func { word-break: break-word; }
+.fn-help-row.has-notes { cursor: pointer; border-radius: 4px; }
+.fn-help-row.has-notes:hover { background: var(--st-surface-2); }
+.fn-help-caret { display: inline-block; width: 1.1em; color: var(--st-muted); }
+.fn-help-notes { grid-column: 1 / -1; margin: 2px 0 6px 1.1em; padding: 8px 12px; border-left: 2px solid var(--st-green); background: var(--st-surface-2); border-radius: 0 6px 6px 0; cursor: auto; }
+/* a board function's long description: rendered Markdown, a text box while edited */
+.md-notes { min-height: 8em; max-height: 40vh; overflow: auto; padding: 8px 10px; border: 1px dashed var(--st-line-strong); border-radius: 6px; cursor: text; }
+.md-notes:hover { border-color: var(--st-green); }
+.md-notes-edit { min-height: 12em; max-height: 50vh; resize: vertical; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12.5px; line-height: 1.5; }
 
 /* a card being recomputed: a small spinner in its bottom-right corner */
 .busy-spinner { position: absolute; right: 8px; bottom: 8px; width: 14px; height: 14px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--st-orange) 25%, transparent); border-top-color: var(--st-orange); animation: busy-spin 0.8s linear infinite; z-index: 6; pointer-events: none; }

@@ -1,11 +1,12 @@
 // Help for formula functions: a tooltip on hover and the page of every function by category.
 // The text comes from the kernel (kernel/spreadtables_kernel/function_docs.py), so the app,
 // the kernel and docs/functions.md never disagree.
-import { useMemo, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { DialogState, useStore } from "../store";
 import { Dialog } from "../dialogs/Dialogs";
 import { lex } from "./lexer";
+import { MarkdownView } from "../components/MarkdownNotes";
 
 export interface FnDoc {
   name: string;
@@ -13,6 +14,7 @@ export interface FnDoc {
   description: string;
   example?: string;
   category: string; // a category title, or "Board function"
+  notes?: string; // a board function's long description (Markdown)
 }
 
 /** Help for a built-in or board function, by name (any case). */
@@ -27,6 +29,7 @@ export function fnDoc(name: string): FnDoc | null {
       description: own.doc || "A board function.",
       example: own.text,
       category: "Board function",
+      notes: own.notes || undefined,
     };
   const f = hello?.functions[up];
   if (!f) return null;
@@ -105,6 +108,8 @@ export function FunctionHelpDialog({ focus, back }: { focus?: string; back?: Dia
   const hello = useStore((s) => s.hello);
   const own = useStore((s) => s.board.functions ?? []);
   const [q, setQ] = useState(focus ?? "");
+  // the board function whose long description is open (one at a time)
+  const [open, setOpen] = useState<string | null>(() => (focus && fnDoc(focus)?.notes ? fnDoc(focus)!.name : null));
   const groups = useMemo(() => {
     const all: FnDoc[] = [
       ...Object.keys(hello?.functions ?? {}).map((n) => fnDoc(n)!),
@@ -131,19 +136,49 @@ export function FunctionHelpDialog({ focus, back }: { focus?: string; back?: Dia
         {groups.map((g) => (
           <section key={g.cat}>
             <h4>{g.cat === "Board function" ? "Board functions" : g.cat}</h4>
-            {g.items.map((d) => (
-              <div key={d.name} className="fn-help-row">
-                <div className="tk-func mono">{d.syntax}</div>
-                <div>
-                  <Described text={d.description} />
-                  {d.example && (
-                    <div className="small" style={{ marginTop: 2 }}>
-                      <Coloured text={d.example} />
-                    </div>
-                  )}
+            {g.items.map((d) => {
+              const shown = open === d.name;
+              const toggle = (row: HTMLElement) => {
+                setOpen(shown ? null : d.name);
+                // bring the opened description into view: it may start below the list's edge
+                if (!shown) requestAnimationFrame(() => row.querySelector(".fn-help-notes")?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
+              };
+              return (
+                <div
+                  key={d.name}
+                  className={`fn-help-row${d.notes ? " has-notes" : ""}${shown ? " open" : ""}`}
+                  // a board function with a long description opens it when clicked
+                  {...(d.notes && {
+                    role: "button",
+                    tabIndex: 0,
+                    "aria-expanded": shown,
+                    title: shown ? "Click to hide the long description" : "Click for the long description",
+                    onClick: (e: React.MouseEvent<HTMLElement>) => !(e.target as HTMLElement).closest("a") && toggle(e.currentTarget),
+                    onKeyDown: (e: React.KeyboardEvent) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        toggle(e.currentTarget as HTMLElement);
+                      }
+                    },
+                  })}
+                >
+                  <div className="tk-func mono">
+                    {d.notes && <span className="fn-help-caret" aria-hidden>{shown ? "▾" : "▸"}</span>}
+                    {d.syntax}
+                  </div>
+                  <div>
+                    <Described text={d.description} />
+                    {d.example && (
+                      <div className="small" style={{ marginTop: 2 }}>
+                        <Coloured text={d.example} />
+                      </div>
+                    )}
+                  </div>
+                  {shown && d.notes && <MarkdownView className="fn-help-notes" text={d.notes} />}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </section>
         ))}
       </div>

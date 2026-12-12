@@ -59,6 +59,28 @@ def test_blank_table_types():
     assert b.cards[c2].cols.names() == ["A", "B", "C"]
 
 
+def test_function_notes_edit_undo_and_save(fit, tmp_path):
+    """A function's long description (Markdown) is kept apart from its one-line description,
+    is undone like any edit and is saved with the board."""
+    b, _data, _params, fn, _calc, _v = fit
+    meta = {f["id"]: f for f in b.functions_meta()}[fn]
+    assert meta["doc"] == "first order" and meta["notes"] == ""
+    cmd(b, "edit_function", function=fn, notes="# First order\n\nRecovery **R(t)** of a batch test.")
+    meta = {f["id"]: f for f in b.functions_meta()}[fn]
+    assert meta["notes"].startswith("# First order") and meta["doc"] == "first order"
+    b.undo()
+    assert {f["id"]: f for f in b.functions_meta()}[fn]["notes"] == ""
+    b.redo()
+    path = str(tmp_path / "f.stb")
+    persist.save(b, path)
+    b2 = Board()
+    persist.load(path, b2)
+    assert {f["id"]: f for f in b2.functions_meta()}[fn]["notes"].endswith("batch test.")
+    fn2 = cmd(b, "define_function", name="half", params=[{"name": "x", "kind": "number"}], text="=[x] / 2",
+              notes="Halves *x*.")["function"]
+    assert {f["id"]: f for f in b.functions_meta()}[fn2]["notes"] == "Halves *x*."
+
+
 def test_function_in_column_formula(fit):
     b, data, params, fn, calc, v = fit
     df = b.cards[data].df
