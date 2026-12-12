@@ -5,6 +5,7 @@ import { FormulaInput } from "../formula/FormulaInput";
 import { kernel } from "../kernel/client";
 import { usePrefs } from "../prefs";
 import { UI_SCALES } from "../zoom";
+import { SortPopover } from "../components/SortPopover";
 import { call, card as getCard, cmd, reportError, setTheme, tables, toast, trackJob, useStore } from "../store";
 import type { FilterSpec, TableMeta } from "../types";
 import { I } from "../components/icons";
@@ -1350,6 +1351,8 @@ export function Dialogs() {
       return <FormatDialog cardId={d.card} col={d.col} />;
     case "filter":
       return <FilterPopover cardId={d.card} col={d.col} x={d.x} y={d.y} />;
+    case "sort":
+      return <SortPopover cardId={d.card} cols={d.cols} x={d.x} y={d.y} />;
     case "rowfilter":
       return <RowFilterDialog cardId={d.card} />;
     case "files":

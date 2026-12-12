@@ -55,7 +55,13 @@ function LineageEdge(p: EdgeProps) {
     }),
     curvature: 0.35,
   });
-  const active = useStore((s) => s.selected === p.source || s.selected === p.target);
+  const active = useStore(
+    (s) =>
+      s.selected === p.source ||
+      s.selected === p.target ||
+      s.hover?.edge === p.id ||
+      (!!s.hover?.card && (s.hover.card === p.source || s.hover.card === p.target)),
+  );
   const d = p.data as { label: string; kind: string };
   return (
     <>
@@ -71,7 +77,12 @@ function LineageEdge(p: EdgeProps) {
         markerEnd={p.markerEnd}
       />
       <EdgeLabelRenderer>
-        <div className={`edge-label${active ? " active" : ""}`} style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)`, opacity: active ? 1 : 0.75 }}>
+        <div
+          className={`edge-label${active ? " active" : ""}`}
+          style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)`, opacity: active ? 1 : 0.75 }}
+          onMouseEnter={() => useStore.setState({ hover: { edge: p.id } })}
+          onMouseLeave={() => useStore.setState({ hover: null })}
+        >
           {d.label}
         </div>
       </EdgeLabelRenderer>
@@ -328,6 +339,11 @@ export function Board() {
           if (ids.length && s.selected && !ids.includes(s.selected)) useStore.setState({ selected: ids[ids.length - 1] });
         }}
         onPaneClick={() => useStore.setState({ selected: null, selectedCol: null })}
+        // hovering a card or an arrow highlights the arrows involved (LineageEdge)
+        onNodeMouseEnter={(_, n) => useStore.setState({ hover: { card: n.id } })}
+        onNodeMouseLeave={() => useStore.setState({ hover: null })}
+        onEdgeMouseEnter={(_, e) => useStore.setState({ hover: { edge: e.id } })}
+        onEdgeMouseLeave={() => useStore.setState({ hover: null })}
         // the header is a drag handle, so the card's own mousedown never sees a click there
         onNodeClick={(_, n) => useStore.getState().selected !== n.id && useStore.setState({ selected: n.id })}
         minZoom={MIN_ZOOM}
