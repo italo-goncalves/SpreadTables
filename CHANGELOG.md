@@ -2,7 +2,7 @@
 
 Releases are tags on `main`; installers are attached to each GitHub release.
 
-## Unreleased
+## v0.3.1 (2026-12-31)
 
 ### Added
 - **Drop files on the window** (desktop app): a data file becomes a new table and a board
