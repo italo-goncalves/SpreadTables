@@ -7,7 +7,7 @@ import { usePrefs } from "../prefs";
 import { UI_SCALES } from "../zoom";
 import { SortPopover } from "../components/SortPopover";
 import { call, card as getCard, cmd, reportError, setTheme, tables, toast, trackJob, useStore } from "../store";
-import type { FilterSpec, TableMeta } from "../types";
+import type { FilterSpec, RecoveredBoard, TableMeta } from "../types";
 import { I } from "../components/icons";
 import { saveScript } from "../actions";
 import { FileBrowser } from "./FileBrowser";
@@ -1174,6 +1174,47 @@ export function ConfirmDialog({ title, body, ok, onOk }: { title: string; body: 
   );
 }
 
+/** Unsaved boards of a run that ended badly. Closing it decides nothing: the copies stay. */
+function RecoverDialog({ boards, onChoose }: { boards: RecoveredBoard[]; onChoose: (c: "restore" | "discard") => void }) {
+  const choose = (c: "restore" | "discard") => {
+    onChoose(c);
+    close();
+  };
+  const many = boards.length > 1;
+  return (
+    <Dialog
+      title={many ? "Restore unsaved boards?" : "Restore the unsaved board?"}
+      foot={
+        <>
+          <button className="btn danger" style={{ marginRight: "auto" }} onClick={() => choose("discard")}>
+            Discard…
+          </button>
+          <button className="btn" onClick={close}>
+            Decide later
+          </button>
+          <button className="btn primary" autoFocus onClick={() => choose("restore")}>
+            {many ? `Restore ${boards.length} boards` : "Restore board"}
+          </button>
+        </>
+      }
+    >
+      <p style={{ margin: "0 0 12px" }}>SpreadTables closed before {many ? "these boards were" : "this board was"} saved. Changes from the last few seconds may be missing.</p>
+      <ul className="recover-list">
+        {boards.map((b, i) => (
+          <li key={i}>
+            <b>{b.name}</b>
+            <span className="muted">
+              {b.cards === null ? "This copy is damaged and cannot be opened." : `${b.cards} card${b.cards === 1 ? "" : "s"}, kept ${new Date(b.time!).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`}
+            </span>
+            {b.path && <span className="muted">{b.path}</span>}
+            {b.newer && <span>The file was saved again after this copy, so the copy opens as an untitled board.</span>}
+          </li>
+        ))}
+      </ul>
+    </Dialog>
+  );
+}
+
 export function PromptDialog({ title, label, value, ok, onOk }: { title: string; label: string; value: string; ok: string; onOk: (v: string) => void }) {
   const [v, setV] = useState(value);
   const go = () => {
@@ -1364,6 +1405,8 @@ export function Dialogs() {
       return <ScriptDialog text={d.text} />;
     case "confirm":
       return <ConfirmDialog {...d} />;
+    case "recover":
+      return <RecoverDialog {...d} />;
     case "prompt":
       return <PromptDialog {...d} />;
     case "console":

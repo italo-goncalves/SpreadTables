@@ -11,8 +11,9 @@ export function closeMessage(names: string[]): string {
 }
 
 /** Ask with the system's own dialog: it leaves a dialog open in the app, and what was typed in
- *  it, alone. Returns how to stop. */
-export async function confirmOnClose(unsaved: () => string[]): Promise<() => void> {
+ *  it, alone. `discard` drops the recovery copies of what the person agreed to lose. Returns
+ *  how to stop. */
+export async function confirmOnClose(unsaved: () => string[], discard: () => Promise<unknown>): Promise<() => void> {
   const [{ getCurrentWindow }, { confirm }] = await Promise.all([import("@tauri-apps/api/window"), import("@tauri-apps/plugin-dialog")]);
   let asking = false;
   return getCurrentWindow().onCloseRequested(async (e) => {
@@ -21,7 +22,9 @@ export async function confirmOnClose(unsaved: () => string[]): Promise<() => voi
     if (asking) return e.preventDefault();
     asking = true;
     try {
-      if (!(await confirm(closeMessage(names), { title: "Unsaved changes", kind: "warning", okLabel: "Close without saving", cancelLabel: "Cancel" }))) e.preventDefault();
+      if (!(await confirm(closeMessage(names), { title: "Unsaved changes", kind: "warning", okLabel: "Close without saving", cancelLabel: "Cancel" }))) return e.preventDefault();
+      // a kernel that is busy or gone must not keep the window open
+      await Promise.race([discard().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
     } finally {
       asking = false;
     }

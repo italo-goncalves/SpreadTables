@@ -1,13 +1,13 @@
 import { ReactFlowProvider } from "@xyflow/react";
 import { openFunctionHelp } from "./formula/FunctionHelp";
 import { useEffect, useState } from "react";
-import { closeTab, cycleTab, importFile, newBoard, openBoard, openPath, saveBoard } from "./actions";
+import { closeTab, cycleTab, importFile, newBoard, offerRecovery, openBoard, openPath, saveBoard } from "./actions";
 import { Board } from "./components/Board";
 import { MenuLayer, Palette, StatusBar, TabBar, Toasts, TopBar } from "./components/Chrome";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { Inspector } from "./components/Inspector";
 import { Dialogs } from "./dialogs/Dialogs";
-import { isTauri } from "./kernel/client";
+import { isTauri, kernel } from "./kernel/client";
 import { card, redo, undo, useStore } from "./store";
 import { openFind } from "./components/FindBar";
 import { deleteCardNow } from "./actions";
@@ -143,11 +143,14 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // files named on the command line (spreadtables a.stb b.stb), once the kernel is up,
-  // and files from later launches, which the running app receives (one window, many tabs)
+  // once the kernel is up: unsaved boards of a run that ended badly, then the files named on
+  // the command line (spreadtables a.stb b.stb), so a board restored from its copy is not
+  // opened from its older file. Files from later launches go to the running app (one window).
   useEffect(() => {
-    if (!isTauri || ks !== "ready") return;
+    if (ks !== "ready") return;
+    if (!isTauri) return void offerRecovery();
     import("@tauri-apps/api/core").then(async ({ invoke }) => {
+      await offerRecovery();
       const files = await invoke<string[]>("startup_files").catch(() => [] as string[]);
       for (const p of files) await openPath(p);
     });
@@ -180,7 +183,10 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (!isTauri) return;
-    const off = confirmOnClose(() => unsavedBoards(useStore.getState().board));
+    const off = confirmOnClose(
+      () => unsavedBoards(useStore.getState().board),
+      () => kernel.call("closing"),
+    );
     return () => void off.then((f) => f());
   }, []);
 

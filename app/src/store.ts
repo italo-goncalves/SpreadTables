@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { kernel, KernelError, KernelState } from "./kernel/client";
 import { usePrefs } from "./prefs";
-import type { BoardMeta, CardMeta, Hello, TableMeta } from "./types";
+import type { BoardMeta, CardMeta, Hello, RecoveredBoard, TableMeta } from "./types";
 
 export type DialogState =
   | { kind: "import"; path: string; into?: string }
@@ -17,6 +17,7 @@ export type DialogState =
   | { kind: "files"; mode: "open" | "save" | "import" | "export" | "script"; title: string; ext?: string[]; onPick: (path: string) => void; defaultName?: string }
   | { kind: "export"; card?: string }
   | { kind: "confirm"; title: string; body: string; ok: string; onOk: () => void }
+  | { kind: "recover"; boards: RecoveredBoard[]; onChoose: (c: "restore" | "discard") => void }
   | { kind: "console" }
   | { kind: "prefs" }
   | { kind: "newtable"; calc?: boolean }

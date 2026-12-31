@@ -1,6 +1,7 @@
 import { kernel } from "./kernel/client";
 import { call, card, cmd, S, toast, undo, useStore } from "./store";
 import { basename } from "./paths";
+import type { RecoveredBoard } from "./types";
 
 export async function pickPath(
   mode: "open" | "save",
@@ -74,6 +75,34 @@ export async function openPath(p: string) {
       if (!r.already_open) toast("ok", `Opened ${basename(p)}`);
     }
   } else await importFile(p);
+}
+
+let offering: Promise<void> | undefined;
+/** Offer the unsaved boards that a crash or a forced shutdown left. Ends when that is settled. */
+export const offerRecovery = () => (offering ??= offer().finally(() => (offering = undefined)));
+
+async function offer() {
+  for (;;) {
+    const boards = await call<RecoveredBoard[]>("recovered_boards");
+    if (!boards?.length) return;
+    const choice = await new Promise<"restore" | "discard" | null>((resolve) => {
+      const dialog = { kind: "recover" as const, boards, onChoose: resolve };
+      useStore.setState({ dialog });
+      const off = useStore.subscribe((s) => s.dialog !== dialog && (off(), resolve(null)));
+    });
+    if (!choice) return; // later: the copies stay for the next start
+    if (choice === "restore") {
+      const r = await call<{ boards: number; failed: string[] }>("restore_boards");
+      if (r?.boards) toast("ok", `Restored ${r.boards} board${r.boards === 1 ? "" : "s"}. Save to keep ${r.boards === 1 ? "it" : "them"}.`);
+      if (r?.failed.length) toast("error", `${r.failed.length} board${r.failed.length === 1 ? "" : "s"} could not be restored.`, r.failed.join("\n"));
+      return;
+    }
+    const n = boards.length === 1 ? "1 board" : `${boards.length} boards`;
+    if (await confirmDialog(`Discard ${n}?`, "The unsaved changes cannot be recovered afterwards. Files you saved are not touched.", `Discard ${n}`)) {
+      await call("discard_recovered");
+      return;
+    }
+  }
 }
 
 export async function saveBoard(saveAs = false) {

@@ -35,14 +35,24 @@ def _parquet_safe(df: pd.DataFrame) -> pd.DataFrame:
 
 def save(board: Board, path: str) -> None:
     path = os.path.expanduser(path)
+    write(board, path)
+    board.path = _norm(path)
+    board.modified = False
+
+
+def write(board: Board, path: str, recovery: dict | None = None) -> None:
+    """Write the board's file. `recovery`: it is a recovery copy, and this is noted in it."""
     doc = {"format": "spreadtables", "version": FORMAT_VERSION, "next_card": board.next_card,
            "cards": [_clean(c.state()) for c in board.cards.values()],
            "functions": list(board.functions.values()), "next_func": board.next_func,
            "solvers": list(board.solvers.values()), "next_solver": board.next_solver}
+    if recovery:
+        doc["recovery"] = recovery
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".stb.tmp")
     os.close(fd)
     try:
-        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        # Parquet is compressed already: a copy made while the person works skips the second pass
+        with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_STORED if recovery else zipfile.ZIP_DEFLATED) as z:
             z.writestr("board.json", json.dumps(doc, indent=1, default=str))
             for c in board.cards.values():
                 if isinstance(c, TableCard) and not c.derived and c.base is not None:
@@ -57,26 +67,32 @@ def save(board: Board, path: str) -> None:
                     buf = io.BytesIO()
                     _parquet_safe(c.edited).to_parquet(buf, index=True)
                     z.writestr(f"data/{c.id}/frozen.parquet", buf.getvalue())
+        if recovery:
+            with open(tmp, "rb+") as f:     # on the disk before it replaces the last one: power cuts
+                os.fsync(f.fileno())
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
-    board.path = _norm(path)
-    board.modified = False
 
 
 def _norm(path: str) -> str:
     return os.path.abspath(path).replace("\\", "/") if os.name == "nt" else path
 
 
+def read_doc(z: zipfile.ZipFile) -> dict:
+    doc = json.loads(z.read("board.json"))
+    if doc.get("format") != "spreadtables":
+        raise ValueError("This is not a SpreadTables board file.")
+    if doc.get("version", 0) > FORMAT_VERSION:
+        raise ValueError("This board was saved by a newer version of SpreadTables.")
+    return doc
+
+
 def load(path: str, board: Board) -> None:
     path = os.path.expanduser(path)
     with zipfile.ZipFile(path) as z:
-        doc = json.loads(z.read("board.json"))
-        if doc.get("format") != "spreadtables":
-            raise ValueError("This is not a SpreadTables board file.")
-        if doc.get("version", 0) > FORMAT_VERSION:
-            raise ValueError("This board was saved by a newer version of SpreadTables.")
+        doc = read_doc(z)
         import uuid
         board.epoch = uuid.uuid4().hex[:12]
         board.cards.clear()
