@@ -284,6 +284,16 @@ export interface BoardMeta {
   epoch?: string;
 }
 
+/** A copy of an unsaved board that an earlier run left. */
+export interface RecoveredBoard {
+  name: string;
+  path: string | null;
+  /** The board's own file was saved after this copy was made. */
+  newer: boolean;
+  cards: number | null; // null: the copy cannot be read
+  time: number | null; // ms
+}
+
 export interface Hello {
   version: string;
   keywords: string[];

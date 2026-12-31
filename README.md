@@ -121,6 +121,7 @@ cd app && npm test
   opens it in a tab of the window already open.
 - **Save** the board as a `.stb` file (`Ctrl S`), or export tables to CSV/XLSX
   and the whole board to a `.py` script.
+- **Recover** unsaved boards after a crash: the desktop app offers them at the next start.
 
 ## License
 

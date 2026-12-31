@@ -29,8 +29,9 @@ from .board import Board, CommandError, Stopped, TableCard
 from .edits import EditError
 from .formula import FormulaError
 from .recipes import RecipeError
+from .recovery import Recovery
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 USER_ERRORS = (CommandError, FormulaError, RecipeError, EditError, fileio.FileError, N.NameError_,
                FileNotFoundError, PermissionError, ValueError, KeyError)
 
@@ -79,9 +80,14 @@ def _sanitize(o: Any) -> Any:
     return o
 
 
+EDITS = {"command", "undo", "redo", "import_file"}    # the requests that change a board
+
+
 class Kernel:
-    def __init__(self, send: Callable[[bytes], None]):
+    def __init__(self, send: Callable[[bytes], None], recovery_folder: str | None = None):
         self.send_raw = send
+        self.recovery = Recovery(recovery_folder)
+        self.recovery_told = False      # that copies cannot be written: said once
         self.shell = None
         self.inbox: queue.Queue = queue.Queue()
         # open boards (tabs in the interface); requests act on the active one
@@ -149,9 +155,28 @@ class Kernel:
 
     # ---- loop ----------------------------------------------------------------------------
     def run(self) -> None:
+        try:
+            self._loop()
+        finally:
+            # the app went away without closing this process (a reply then meets a closed
+            # pipe): keep what it left unsaved
+            self.recovery.write(self.boards)
+
+    def _write_copies(self) -> None:
+        self.recovery.write(self.boards)
+        if self.recovery.error and not self.recovery_told:
+            self.recovery_told = True
+            self.emit("error", {"message": "Unsaved boards cannot be kept for recovery, so save often: "
+                                           f"{self.recovery.error}"})
+
+    def _loop(self) -> None:
         self.emit("ready", {"version": VERSION})
         while True:
-            frame = self.inbox.get()
+            try:
+                frame = self.inbox.get(timeout=self.recovery.wait())
+            except queue.Empty:
+                self._write_copies()
+                continue
             if frame is None:
                 return
             changed = self.handle(frame)
@@ -163,6 +188,7 @@ class Kernel:
                 if frame is None:
                     return
                 changed |= self.handle(frame)
+            self.recovery.tidy(self.boards)
             # a fault in recomputing or describing the board must not end the kernel: the
             # boards (and unsaved work) live in this process
             try:
@@ -198,6 +224,8 @@ class Kernel:
                 raise CommandError(f"Unknown method {method}.")
             out = fn(**params)
             result, buffers, changed = out if isinstance(out, tuple) else (out, [], False)
+            if changed and method in EDITS:
+                self.recovery.touch(self.active)
             msg = {"type": "response", "id": rid, "ok": True, "result": _sanitize(result),
                    "ms": round((time.perf_counter() - t0) * 1000, 1)}
             reply(encode(msg, buffers))
@@ -388,6 +416,39 @@ class Kernel:
         print(f"spreadtables kernel: opened {path}", file=sys.stderr, flush=True)
         return {"path": fileio.norm(path), "board": bid}, [], True
 
+    def m_recovered_boards(self):
+        """Copies of unsaved boards that an earlier run left."""
+        return self.recovery.listing()
+
+    def m_restore_boards(self):
+        """Open every recovery copy in a tab of its own, still unsaved."""
+        failed, n = [], 0
+        for item, copy in zip(self.recovery.listing(), list(self.recovery.found)):
+            reuse = self._is_blank(self.board)
+            bid = self.active if reuse else self._make_board()
+            try:
+                self.recovery.restore(copy, bid, self.boards[bid], {b.path for b in self.boards.values() if b.path})
+            except Exception as e:  # noqa: BLE001 - the others still open, and this copy is kept
+                traceback.print_exc()
+                del self.boards[bid]
+                if reuse:
+                    self.active = self._make_board()
+                failed.append(f"{item['name']}: {e}")
+                continue
+            self.active = bid
+            n += 1
+        self.board.recompute()
+        return {"boards": n, "failed": failed}, [], True
+
+    def m_discard_recovered(self):
+        self.recovery.discard()
+        return {}
+
+    def m_closing(self):
+        """The window closes, and the person agreed to lose what is unsaved."""
+        self.recovery.close()
+        return {}
+
     def m_new_board(self):
         self.active = self._make_board()
         return {"board": self.active}, [], True
@@ -476,7 +537,7 @@ def serve_stdio() -> None:
                 n = out.write(data)
                 data = data[n:]
 
-    k = Kernel(send)
+    k = Kernel(send, os.environ.get("SPREADTABLES_RECOVERY"))
     inp = sys.stdin.buffer
 
     def reader():
@@ -511,7 +572,7 @@ def serve_ws(host: str = "127.0.0.1", port: int = 8977) -> None:
         for conn in list(conns):
             send_to(conn, frame)
 
-    k = Kernel(broadcast)
+    k = Kernel(broadcast, os.environ.get("SPREADTABLES_RECOVERY"))
 
     def handler(conn):
         conns.add(conn)

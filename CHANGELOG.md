@@ -2,6 +2,13 @@
 
 Releases are tags on `main`; installers are attached to each GitHub release.
 
+## v0.3.2 (2026-12-31)
+
+### Added
+- **Recovery of unsaved boards** (desktop app): after a crash, a power cut or a forced
+  shutdown, the next start offers the boards that were not saved. Copies are kept in the
+  app's data folder while a board has unsaved changes, and go away when it is saved or closed.
+
 ## v0.3.1 (2026-12-31)
 
 ### Added
