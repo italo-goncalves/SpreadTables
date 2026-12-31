@@ -92,6 +92,7 @@ class TableCard(Card):
         self.frozen = False
         self.colids: dict[str, str] = {}             # derived: output name -> id
         self.renames: dict[str, str] = {}            # derived: col id -> new name
+        self.src_names: list[dict[str, str]] = []    # derived: per input, col id -> name when last computed
         self.import_changes: list[str] = []
         # a calc table: {"rownames": col id, "cells": [{"row", "col", "ast", "text"} | {"row", "col", "value"}]}
         self.calc: dict | None = None
@@ -122,6 +123,15 @@ class TableCard(Card):
     def derived(self) -> bool:
         return self.origin["type"] == "derived"
 
+    def follow_renames(self, moves: dict[str, str], present: set[str]) -> None:
+        """Source columns got new names: the derived columns named after them keep their ids, so
+        plots, formulas and filters still find them. `moves`: old output name -> new one."""
+        moves = {o: n for o, n in moves.items() if n in present}
+        # a name still in the result belongs to another column, unless that one took it over (a swap)
+        moves = {o: n for o, n in moves.items() if o not in present or o in moves.values()}
+        ids = {n: self.colids.pop(o) for o, n in moves.items() if o in self.colids}
+        self.colids.update(ids)
+
     def new_col_id(self) -> str:
         self.next_col += 1
         return f"k{self.next_col}"
@@ -133,7 +143,7 @@ class TableCard(Card):
                   next_edit=self.next_edit,
                   formulas=[{k: v for k, v in f.items() if k != "error"} for f in self.formulas],
                   view=copy.deepcopy(self.view), frozen=self.frozen, colids=dict(self.colids),
-                  renames=dict(self.renames), import_changes=list(self.import_changes),
+                  renames=dict(self.renames), src_names=copy.deepcopy(self.src_names), import_changes=list(self.import_changes),
                   calc=copy.deepcopy(self.calc), rules=copy.deepcopy(self.rules),
                   sim_info={k: v for k, v in self.sim.items() if k != "result"} if self.sim else None)
         st["_base"] = self.base
@@ -153,6 +163,7 @@ class TableCard(Card):
         self.frozen = st["frozen"]
         self.colids = dict(st["colids"])
         self.renames = dict(st.get("renames", {}))
+        self.src_names = copy.deepcopy(st.get("src_names", []))
         self.import_changes = list(st.get("import_changes", []))
         self.calc = copy.deepcopy(st.get("calc"))
         self.rules = copy.deepcopy(st.get("rules") or {})
@@ -861,6 +872,10 @@ class Board:
                 out, code, used = R.run(recipe, inputs, colname)
                 out = out.reset_index(drop=True)
                 out.index.name = E.ROW
+                src_names = [dict(self.cards[i].cols.pairs) for i in recipe["inputs"]]
+                if c.src_names != src_names and len(c.src_names) == len(src_names):
+                    c.follow_renames(R.renamed_outputs(recipe, c.src_names, src_names, c.colids), set(out.columns))
+                c.src_names = src_names
                 pairs = []
                 for name in out.columns:
                     if name not in c.colids:
