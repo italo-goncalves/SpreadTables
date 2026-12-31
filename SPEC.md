@@ -540,14 +540,29 @@ the rest there is a separate kind of card, the **calc table** (decision in
 ## 9. Plot cards
 
 - A Vega-Lite chart built from choices in the Inspector: mark (point, line, bar, area,
-  histogram, box, heatmap), x, y, colour, size, facet and aggregate. Raw Vega-Lite JSON
+  histogram, box, heatmap, pairs), x, y, colour, size, facets and aggregate. Raw Vega-Lite JSON
   can be edited as an advanced option.
 - **Lineage highlighting:** each encoded series knows the `(card, column)` it came from.
   Hovering a series, axis or legend entry highlights the source column headers on
   the board and brightens the lineage edge. Hovering a column header shows a glow on every
   series that uses it.
-- **Log axes:** *log x* and *log y* in the Inspector, for numeric axes of point, line
-  and area marks. Values ≤ 0 are left off the axis and the card says how many.
+- **Log axes:** *log x* and *log y* in the Inspector, for the number axes of every mark (one
+  switch per column in a pairs plot). Values ≤ 0 are left off the axis and the card says how
+  many. Histogram and heatmap bins are even on the log scale. A box plot's quartiles and
+  whiskers are computed on the values themselves; only the axis is logarithmic.
+- **Facets:** one panel per value of a column, across, down (both together make a grid) or
+  wrapped, at most 40 panels, with shared axes.
+- **Pairs plot:** 2 to 8 number columns, the lower triangle of scatter plots with
+  histograms on the diagonal, from a sample of at most 4,000 rows.
+- **Toolbar:** select (sets a Linked filter), pan, zoom to a box, zoom in and out, fit. The
+  wheel zooms at the pointer. The zoom belongs to the view on screen: it is not saved and
+  starts over when the plot's columns or mark change.
+- **PCA** (a table's reshape menu) makes a derived table with the components as columns, and
+  a pairs plot of them. Axis titles give each component's share of the variance. Loadings
+  are arrows, stretched by one factor per panel to fit the range shown; names that would
+  cover each other are left out and shown on hover. Methods: classical; robust to outlying
+  rows (minimum covariance determinant: at most this % of outlying rows, flagging cut-off);
+  robust to bad cells (principal component pursuit: penalty, iterations).
 - **Scale:** if a table has more than about 50,000 rows, the kernel pre-aggregates
   (histograms, bar sums, binned 2D density for scatter plots) or draws a stratified
   sample, and the card says so ("sample of 50 000 of 9.8M rows").

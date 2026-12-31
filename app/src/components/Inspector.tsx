@@ -40,6 +40,8 @@ function recipeSummary(t: TableMeta) {
       return [["columns", list("subset") === "—" ? "whole rows" : list("subset")], ["keep", String(r.keep)]];
     case "view":
       return [["filters", String(Object.keys((r.filters as object) ?? {}).length)], ["sort keys", String(((r.sort as unknown[]) ?? []).length)]];
+    case "pca":
+      return [["columns", list("cols")], ["method", { rows: "robust to outlying rows", cells: "robust to bad cells" }[r.method as string] ?? "classical"], ["standardized", r.standardize === false ? "no" : "yes"]];
     default:
       return [];
   }
@@ -618,7 +620,8 @@ function TableInspector({ t }: { t: TableMeta }) {
   );
 }
 
-const DEFAULT_MARKS = ["point", "line", "bar", "area", "histogram", "box", "heatmap"];
+const DEFAULT_MARKS = ["point", "line", "bar", "area", "histogram", "box", "heatmap", "pairs"];
+const NUMBER = ["int", "float"];
 
 function PlotInspector({ p }: { p: PlotMeta }) {
   const t = getCard(p.input) as TableMeta | undefined;
@@ -629,7 +632,7 @@ function PlotInspector({ p }: { p: PlotMeta }) {
   const helloMarks = useStore((s) => s.hello?.marks);
   const marks = helloMarks ?? DEFAULT_MARKS;
   const set = (spec: Partial<PlotMeta["spec"]>) => cmd("edit_plot", { card: p.id, spec });
-  const isNum = (id: string | null) => !!id && ["int", "float"].includes(t?.columns.find((c) => c.id === id)?.kind ?? "");
+  const isNum = (id: string | null) => !!id && NUMBER.includes(t?.columns.find((c) => c.id === id)?.kind ?? "");
   const sel = (v: string | null, on: (v: string | null) => void, none = true) => (
     <select className="input" value={v ?? ""} onChange={(e) => on(e.target.value || null)}>
       {none && <option value="">—</option>}
@@ -640,6 +643,41 @@ function PlotInspector({ p }: { p: PlotMeta }) {
       ))}
     </select>
   );
+  const toggles = (cols: TableMeta["columns"], on: string[], change: (v: string[]) => void) => (
+    <div className="colpick">
+      {cols.map((c) => (
+        <button key={c.id} className={on.includes(c.id) ? "on" : ""} aria-pressed={on.includes(c.id)} onClick={() => change(on.includes(c.id) ? on.filter((x) => x !== c.id) : [...on, c.id])}>
+          {c.name}
+        </button>
+      ))}
+    </div>
+  );
+  if (p.spec.mark === "pca")
+    return (
+      <>
+        <div className="insp-head">
+          <h3>{p.name}</h3>
+          <div className="sub">components of {t?.name ?? "—"}</div>
+        </div>
+        <div className="insp-sec">
+          <div className="field">
+            <label>colour</label>
+            {sel(p.spec.color, (v) => set({ color: v }))}
+          </div>
+          <label className="fb-check">
+            <input type="checkbox" checked={p.spec.arrows !== false} onChange={(e) => set({ arrows: e.target.checked })} /> Loadings as arrows
+          </label>
+          <div className="muted small" style={{ margin: "8px 0" }}>
+            An arrow shows how strongly a column goes with each component. In each panel all arrows are stretched by the same factor, so compare their directions and relative lengths, not their ends with the axis.
+          </div>
+          {t?.origin.recipe && (
+            <button className="btn outline" onClick={() => reshape("pca", t.origin.recipe!.inputs[0], t.id)}>
+              PCA settings…
+            </button>
+          )}
+        </div>
+      </>
+    );
   if (p.spec.mark === "fit" || p.spec.mark === "qq") {
     // a fit table's plot: which fitted column, and which view
     const src = getCard(t?.origin.recipe?.inputs[0]) as TableMeta | undefined;
@@ -667,6 +705,13 @@ function PlotInspector({ p }: { p: PlotMeta }) {
       </div>
     );
   }
+  const mark = p.spec.mark;
+  const pairs = mark === "pairs";
+  const numeric = t?.columns.filter((c) => NUMBER.includes(c.kind)) ?? [];
+  const vars = p.spec.vars?.length ? p.spec.vars : numeric.slice(0, 4).map((c) => c.id); // as the kernel chooses
+  const noLogX = !isNum(p.spec.x) ? "x is not a number column" : mark === "bar" || (mark === "box" && p.spec.y.length) ? "x holds categories in this plot" : undefined;
+  const counts = mark === "histogram" || (["bar", "line", "area"].includes(mark) && (p.spec.agg === "count" || !p.spec.y.length));
+  const noLogY = counts || p.spec.y.some(isNum) ? undefined : "choose a number column for y";
   return (
     <>
       <div className="insp-head">
@@ -694,18 +739,34 @@ function PlotInspector({ p }: { p: PlotMeta }) {
             ))}
           </div>
         </div>
-        <div className="field">
-          <label>x</label>
-          {sel(p.spec.x, (v) => set({ x: v }), false)}
-        </div>
-        {p.spec.mark !== "histogram" && (
+        {pairs && (
+          <>
+            <div className="field">
+              <label>columns (2 to 8)</label>
+              {toggles(numeric, vars, (v) => set({ vars: v }))}
+            </div>
+            <div className="field">
+              <label>logarithmic axis (values ≤ 0 are left off)</label>
+              {toggles(numeric.filter((c) => vars.includes(c.id)), p.spec.logs ?? [], (v) => set({ logs: v }))}
+            </div>
+          </>
+        )}
+        {!pairs && (
+          <div className="field">
+            <label>x</label>
+            {/* a column is x or y, not both: choosing a y column as x swaps the two */}
+            {sel(p.spec.x, (v) => set({ x: v, y: p.spec.y.flatMap((id) => (id !== v ? [id] : p.spec.x && !p.spec.y.includes(p.spec.x) ? [p.spec.x] : [])) }), false)}
+          </div>
+        )}
+        {!pairs && p.spec.mark !== "histogram" && (
           <div className="field">
             <label>y {p.spec.mark !== "heatmap" && "(several = one series each)"}</label>
             <div className="colpick">
               {t?.columns.map((c) => {
                 const on = p.spec.y.includes(c.id);
+                const isX = c.id === p.spec.x;
                 return (
-                  <button key={c.id} className={on ? "on" : ""} onClick={() => set({ y: on ? p.spec.y.filter((x) => x !== c.id) : [...p.spec.y, c.id] })}>
+                  <button key={c.id} className={on ? "on" : ""} disabled={isX && !on} title={isX ? "Already on the x axis" : undefined} onClick={() => set({ y: on ? p.spec.y.filter((x) => x !== c.id) : [...p.spec.y, c.id] })}>
                     {c.name}
                   </button>
                 );
@@ -753,16 +814,29 @@ function PlotInspector({ p }: { p: PlotMeta }) {
             </select>
           </div>
         )}
-        {["point", "line", "area"].includes(p.spec.mark) && (
+        {!pairs && (
           <div className="field">
             <label>logarithmic axes (values ≤ 0 are left off)</label>
             <div className="colpick">
-              <button className={p.spec.xlog ? "on" : ""} disabled={!isNum(p.spec.x)} title={isNum(p.spec.x) ? undefined : "x is not a number column"} onClick={() => set({ xlog: !p.spec.xlog })}>
+              <button className={p.spec.xlog ? "on" : ""} aria-pressed={!!p.spec.xlog} disabled={!!noLogX} title={noLogX} onClick={() => set({ xlog: !p.spec.xlog })}>
                 log x
               </button>
-              <button className={p.spec.ylog ? "on" : ""} disabled={!p.spec.y.some(isNum)} title={p.spec.y.some(isNum) ? undefined : "choose a number column for y"} onClick={() => set({ ylog: !p.spec.ylog })}>
+              <button className={p.spec.ylog ? "on" : ""} aria-pressed={!!p.spec.ylog} disabled={!!noLogY} title={noLogY} onClick={() => set({ ylog: !p.spec.ylog })}>
                 log y
               </button>
+            </div>
+          </div>
+        )}
+        {!pairs && (
+          <div className="field">
+            <label>panels, one per value of a column</label>
+            <div className="facet-pick">
+              <span className="small">across</span>
+              {sel(p.spec.facet_col ?? null, (v) => set({ facet_col: v, facet_wrap: null }))}
+              <span className="small">down</span>
+              {sel(p.spec.facet_row ?? null, (v) => set({ facet_row: v, facet_wrap: null }))}
+              <span className="small">wrapped</span>
+              {sel(p.spec.facet_wrap ?? null, (v) => set({ facet_wrap: v, facet_col: null, facet_row: null }))}
             </div>
           </div>
         )}

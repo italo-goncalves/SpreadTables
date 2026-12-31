@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRemembered } from "../remember";
 import { recentFiles } from "../actions";
-import { kernel } from "../kernel/client";
+import { isTauri, kernel } from "../kernel/client";
 import { useStore } from "../store";
 import { I } from "../components/icons";
 import { basename, crumbs as pathCrumbs, dirname, isAbsolute, join } from "../paths";
@@ -335,6 +335,7 @@ export function FileBrowser({ d }: { d: FilesDialogState }) {
             </div>
           </div>
         </div>
+        {isTauri && d.mode === "import" && <div className="drop-strip">You can also drop a file here from your file manager.</div>}
         <div className="dialog-foot">
           <label className="fb-check">
             <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} /> All files

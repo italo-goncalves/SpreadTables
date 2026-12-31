@@ -91,7 +91,8 @@ cd app && npm test
 ## Using it
 
 - **Import** a CSV, TSV or Excel file (`Ctrl I`). Column names are cleaned so they work in
-  formulas and code; every change is listed.
+  formulas and code; every change is listed. In the desktop app you can also drop files on
+  the window, or on an empty table to fill it.
 - **Edit** cells by typing; paste blocks from a spreadsheet; `Ctrl D` fills down; `Del`
   clears. Every edit is stored as a pandas `df.at[...]`/`df.loc[...]` statement, listed in
   the inspector's *Changes*, where single edits can be reverted.
@@ -110,7 +111,11 @@ cd app && npm test
   number cells of tables it depends on, with bounds and constraints. The result is one
   undoable edit.
 - **Plot** a table from its card; choose mark and columns in the inspector. Hover a
-  series to see which columns it comes from.
+  series to see which columns it comes from. Split it into panels by a column, use
+  logarithmic axes, and pan or zoom with the card's toolbar. *Pairs* plots every pair of
+  the chosen columns.
+- **PCA** (reshape menu), classical or robust to outliers: a table of components and a
+  pairs plot of them with the loadings as arrows.
 - **Tabs**: each open board has a tab (`Ctrl N` new, `Ctrl W` close, `Ctrl Tab` next).
   In the desktop app, double-clicking a `.stb` file or running `spreadtables file.stb`
   opens it in a tab of the window already open.

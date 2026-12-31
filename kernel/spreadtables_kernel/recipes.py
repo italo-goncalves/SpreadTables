@@ -20,6 +20,8 @@ AGGS = ("sum", "mean", "median", "min", "max", "count", "size", "nunique", "std"
 
 OPS = ("pivot", "melt", "group_by", "join", "concat", "transpose", "dedupe", "view", "summary")
 
+PCA_PARAMS = ("components", "method", "standardize", "outlier_pct", "flag_pct", "strength", "iterations")
+
 
 class RecipeError(ValueError):
     pass
@@ -97,10 +99,18 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
         idx = _names(colname, ins[0], r.get("index", []))
         cols = _names(colname, ins[0], r.get("columns", []))
         vals = _names(colname, ins[0], r.get("values", []))
+        twice = next((n for n in idx if n in cols), None)
+        if twice:
+            raise RecipeError(f"“{twice}” is in both the rows and the columns of this pivot; "
+                              "use it in only one of them.")
         pre: list[str] = []
         src, keys, _w = _with_bins(r, src, idx + cols, list(r.get("index", [])) + list(r.get("columns", [])), pre,
                                    helpers_used)
         idx, cols = keys[:len(idx)], keys[len(idx):]
+        for v in vals:
+            if v not in src.columns:   # a binned key, which its bins replaced
+                src = src.assign(**{v: inputs[0][v]})
+                pre.append(f"src = src.assign(**{{{v!r}: {{in0}}[{v!r}]}})")
         agg = r.get("agg", "sum")
         if agg not in AGGS:
             raise RecipeError(f"Unknown aggregation {agg}.")
@@ -109,12 +119,18 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
         if not vals:
             raise RecipeError("Choose at least one value column.")
         values_arg = vals[0] if len(vals) == 1 else vals
-        out = src.pivot_table(index=idx or None, columns=cols, values=values_arg, aggfunc=agg, observed=True)
+        # a key that is also a value goes in as data: pandas fails on a name used twice
+        var = "src" if pre else "{in0}"
+        by = {k: src[k] if k in vals else k for k in idx + cols}
+        text = {k: f"{var}[{k!r}]" if k in vals else repr(k) for k in by}
+        out = src.pivot_table(index=[by[k] for k in idx] or None, columns=[by[k] for k in cols], values=values_arg,
+                              aggfunc=agg, observed=True)
         if idx:
             out = out.reset_index()
         out = helpers.flat_columns(out)
         helpers_used.add("flat_columns")
-        code = pre + [f"out = {'src' if pre else '{in0}'}.pivot_table(index={idx!r}, columns={cols!r}, "
+        code = pre + [f"out = {var}.pivot_table(index=[{', '.join(text[k] for k in idx)}], "
+                      f"columns=[{', '.join(text[k] for k in cols)}], "
                       f"values={values_arg!r}, aggfunc={agg!r}, observed=True)" + (".reset_index()" if idx else ""),
                       "out = flat_columns(out)"]
         if r.get("fill") is not None:
@@ -222,6 +238,15 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
         out = helpers.fit_table(src, cols, fams, by)
         code = [f"out = fit_table({{in0}}, {cols!r}, {fams!r}, by={by!r})"]
         helpers_used.add("fit_table")
+    elif op == "pca":
+        cols = _names(colname, ins[0], r.get("cols", []))
+        params = {k: r[k] for k in PCA_PARAMS if r.get(k) is not None}
+        try:
+            out = helpers.pca_table(inputs[0], cols, **params)
+        except ValueError as e:
+            raise RecipeError(str(e)) from None
+        code = [f"out = pca_table({{in0}}, {cols!r}, " + ", ".join(f"{k}={v!r}" for k, v in params.items()) + ")"]
+        helpers_used.add("pca_table")
     elif op in ("clean", "sample", "simulate"):
         # a Cleaned or Sample table: run by the board (their steps are formulas), see
         # cleaning.py and sampling.py
@@ -245,6 +270,39 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
     return out, code, helpers_used
 
 
+def renamed_outputs(r: dict, old: list[dict[str, str]], new: list[dict[str, str]], outputs) -> dict[str, str]:
+    """{output column: its new name} after source columns were renamed. `old`, `new`: per input,
+    col id -> name; `outputs`: the output names so far."""
+    if r["op"] == "join":
+        def result(names):
+            # a pair of keys with one name is one column; other shared names get a suffix
+            keys = {names[0].get(a) for a, b in r.get("on", []) if names[0].get(a) == names[1].get(b)}
+            both = (set(names[0].values()) & set(names[1].values())) - keys
+            suffixes = r.get("suffixes") or ("_left", "_right")
+            return {(side, i): n + suffixes[side] if n in both else n
+                    for side in (0, 1) for i, n in names[side].items()}
+        was, now = result(old), result(new)
+        return {n: now[k] for k, n in was.items() if now.get(k, n) != n}
+    renamed = [(n, b[i]) for a, b in zip(old, new) for i, n in a.items() if b.get(i, n) != n]
+    if r["op"] == "pca":
+        def free(name, names):   # the name pca_table gives a new column
+            while name in names:
+                name += "_"
+            return name
+        a, b = set(old[0].values()), set(new[0].values())
+        made = [f"PC{j + 1}" for j in range(len(r["cols"]))] + ["distance", "outlier", "bad cells"]
+        return dict(renamed) | {free(n, a): free(n, b) for n in made if free(n, a) != free(n, b)}
+    renamed.sort(key=lambda x: -len(x[0]))
+    moves = {}
+    for o in outputs:
+        for was, now in renamed:
+            # the column itself, or a name built on it: "x mean", "x from", "x · 2024"
+            if o == was or o.startswith(was + " "):
+                moves[o] = now + o[len(was):]
+                break
+    return moves
+
+
 def input_columns_used(r: dict) -> dict[str, set[str]]:
     """card id -> column ids the recipe depends on (for lineage highlighting)."""
     ins = r["inputs"]
@@ -253,7 +311,7 @@ def input_columns_used(r: dict) -> dict[str, set[str]]:
     first = used[ins[0]] if ins else set()
     if op in ("sample", "clean"):
         return used   # their formulas name columns by name; nothing to highlight by id
-    for k in ("index", "columns", "values", "id_vars", "value_vars", "keys", "subset"):
+    for k in ("index", "columns", "values", "id_vars", "value_vars", "keys", "subset", "cols"):
         first.update(x for x in r.get(k, []) if isinstance(x, str))
     for a in r.get("aggs", []):
         first.add(a["col"])

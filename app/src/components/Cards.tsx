@@ -1,9 +1,10 @@
 import { Handle, NodeResizer, Position, useViewportStore as useFlowStore } from "@xyflow/react";
 import { memo, ReactNode, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import embed, { Result } from "vega-embed";
-import { deleteCard, exportTables, newPlot, openSolver, reloadTable, reshape, summaryStats } from "../actions";
+import { deleteCard, exportTables, importFile, newPlot, openSolver, reloadTable, reshape, summaryStats } from "../actions";
 import { FormulaInput } from "../formula/FormulaInput";
-import { kernel } from "../kernel/client";
+import { isTauri, kernel } from "../kernel/client";
 import { usePrefs } from "../prefs";
 import { card as getCard, cmd, MenuItem, statsOn, toggleStats, trackBusy, useBusy, useStore } from "../store";
 import type { CalcMeta, CardMeta, PlotMeta, TableMeta } from "../types";
@@ -11,7 +12,8 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { I } from "./icons";
 import { nearestLevel } from "../zoom";
 import { snapBox } from "../grid";
-import { buildSpec } from "./plotspec";
+import { buildSpec, type ChartInfo } from "./plotspec";
+import { locate, PlotBar, usePlotPointer, type PlotHandle, type PlotMode } from "./PlotTools";
 import { FindBar, openFind } from "./FindBar";
 import { FormatBar } from "./FormatBar";
 import { runSimulation, stopRuns } from "../dialogs/Simulation";
@@ -135,6 +137,7 @@ export function tableMenu(c: TableMeta): MenuItem[] {
     { label: "Remove duplicates…", onClick: () => reshape("dedupe", c.id) },
     { label: "Remove near-duplicate rows…", onClick: () => useStore.setState({ dialog: { kind: "neardup", card: c.id } }) },
     { label: "Bootstrap resample…", onClick: () => useStore.setState({ dialog: { kind: "sample", source: c.id } }) },
+    { label: "PCA…", onClick: () => reshape("pca", c.id) },
     { label: "Fit distributions…", onClick: () => useStore.setState({ dialog: { kind: "fit", card: c.id } }) },
     { label: "Simulation over these rows…", onClick: () => useStore.setState({ dialog: { kind: "simulation", driver: c.id } }) },
     ...(c.simulation
@@ -205,6 +208,7 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
   const c = useStore((s) => s.board.cards.find((x) => x.id === data.id)) as TableMeta | undefined;
   usePrefs((p) => p.statsByDefault);
   const stats = useStore((s) => statsOn(s.showStats, data.id));
+  const dropHere = useStore((s) => s.dropping?.into === data.id);
   if (!c || c.kind !== "table") return null; // the id can name another kind of card right after a board opens
   const nf = Object.keys(c.view.filters).length;
   const src = c.derived ? c.origin.recipe?.inputs.map((i) => getCard(i)?.name).filter(Boolean).join(", ") : null;
@@ -212,7 +216,7 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
   return (
     <Shell
       c={c}
-      cls={`table${c.derived ? " derived" : ""}`}
+      cls={`table${c.derived ? " derived" : ""}${dropHere ? " drop-target" : ""}`}
       sub={`${rows} × ${c.columns.length}`}
       menu={() => tableMenu(c)}
       bar={!c.error && <FormatBar t={c} />}
@@ -289,11 +293,40 @@ export const TableNode = memo(({ data }: { data: { id: string } }) => {
     >
       {c.error ? <div className="card-error">{c.error}</div> : c.columns.length ? <TableGrid meta={c} /> : null}
       {!c.error && c.columns.length > 0 && <FindBar cardId={c.id} />}
+      {c.blank && (
+        <div className="blank-hint nodrag">
+          {isTauri ? "Type or paste values, or drop a CSV or Excel file here." : "Type or paste values, or fill the table from a file."}
+          <button className="btn outline" onClick={() => importFile(undefined, c.id)}>
+            <I.import /> Choose file…
+          </button>
+        </div>
+      )}
     </Shell>
   );
 });
 
 // ---- plots ---------------------------------------------------------------------------------
+
+/** The columns of its table that a plot shows. */
+function plotColumns(s: PlotMeta["spec"]): string[] {
+  const used = s.mark === "pairs" || s.mark === "pca" ? [...(s.vars ?? []), s.color] : [s.x, ...(s.y || []), s.color, s.size, s.facet_col, s.facet_row, s.facet_wrap];
+  return used.filter(Boolean) as string[];
+}
+
+/** What a plot leaves out or adds, in words. */
+function plotNote(d: any, info: ChartInfo): string | null {
+  const n = (v: number) => v.toLocaleString();
+  const p = d.pca;
+  const parts = [
+    p && `${(100 * p.explained).toFixed(1)}% of the variance shown`,
+    p?.note,
+    p?.missing ? `${n(p.missing)} rows with missing values left out` : null,
+    info.unlabelled ? "hover an arrow without a name to read it" : null,
+    d.sampled ? `sample of ${n(d.sampled.shown)} of ${n(d.sampled.of)} points` : null,
+    d.fields?.log_dropped ? `${n(d.fields.log_dropped)} values ≤ 0 left off the log axis` : null,
+  ].filter(Boolean);
+  return parts.length ? parts.join(" · ") : null;
+}
 
 export const PlotNode = memo(({ data }: { data: { id: string } }) => {
   const c = useStore((s) => s.board.cards.find((x) => x.id === data.id)) as PlotMeta | undefined;
@@ -301,58 +334,100 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
   const theme = useStore((s) => s.theme);
   const selCol = useStore((s) => s.selectedCol);
   const host = useRef<HTMLDivElement>(null);
+  const chart = useRef<HTMLDivElement>(null);
   const view = useRef<Result | null>(null);
+  const handle = useRef<PlotHandle>({ view: null, axes: [], doms: {} });
+  const shown = useRef("");
   const hostCols = useRef<string[]>([]);
+  const [mode, setMode] = useState<PlotMode>("select");
+  const [info, setInfo] = useState<ChartInfo>({ axes: [] });
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const inputVersion = input?.version;
-  const usesSelected = !!(c && selCol && selCol.card === c.input && [c.spec.x, c.spec.color, c.spec.size, ...c.spec.y].includes(selCol.col));
+  const specKey = JSON.stringify([c?.input, c?.spec]);
+  const usesSelected = !!(c && selCol && selCol.card === c.input && plotColumns(c.spec ?? {}).includes(selCol.col));
+  usePlotPointer(host, handle, mode, !!c);
 
   useEffect(() => {
     if (!c || !host.current) return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let facetOf: ((e: PointerEvent) => void) | undefined;
     trackBusy([c.id], kernel.call("plot_data", { card: c.id }))
       .then(async (d) => {
-        if (cancelled || !host.current) return;
+        if (cancelled || !host.current || !chart.current) return;
         setErr(null);
-        const notes = [
-          d.sampled ? `sample of ${d.sampled.shown.toLocaleString()} of ${d.sampled.of.toLocaleString()} points` : null,
-          d.fields?.log_dropped ? `${d.fields.log_dropped.toLocaleString()} values ≤ 0 left off the log axis` : null,
-        ].filter(Boolean);
-        setNote(notes.length ? notes.join(" · ") : null);
-        const spec = buildSpec(d, c.spec, theme);
-        view.current?.finalize();
-        const r = await embed(host.current, spec as any, { actions: false, renderer: "canvas", tooltip: { theme: theme } });
-        view.current = r;
+        host.current.style.display = ""; // measured below, before React draws again
+        // other columns or marks start from all their data; new values or a new size keep the zoom
+        const h = handle.current;
+        if (shown.current !== specKey) h.doms = {};
+        shown.current = specKey;
+        let r: Result;
+        let built: ReturnType<typeof buildSpec>;
+        let cell: { w: number; h: number } | undefined;
+        for (let pass = 0; ; pass++) {
+          const { offsetWidth: w, offsetHeight: ht } = host.current; // without any scrollbar
+          built = buildSpec(d, c.spec, theme, { w, h: ht }, h.doms, cell);
+          // the note takes its room before the plot is drawn, so it never covers an axis title
+          flushSync(() => setNote(plotNote(d, built.info)));
+          const left = host.current.offsetHeight;
+          if (left !== ht) built = buildSpec(d, c.spec, theme, { w, h: left }, h.doms, cell);
+          view.current?.finalize();
+          view.current = null;
+          h.view = null;
+          r = await embed(chart.current, built.spec, { actions: false, renderer: "canvas", tooltip: { theme: theme } });
+          if (cancelled || !host.current) return r.finalize();
+          view.current = r;
+          // panels: what the axes and titles really took is known now, so correct their size
+          const g = built.info.grid;
+          const canvas = chart.current.querySelector("canvas");
+          if (!g || !canvas || pass === 2) break;
+          const dw = w - parseFloat(canvas.style.width);
+          const dh = left - parseFloat(canvas.style.height);
+          if (dw >= 0 && dw <= g.cols + 2 && dh >= 0 && dh <= g.rows + 2) break;
+          cell = { w: g.cell.w + dw / g.cols, h: g.cell.h + dh / g.rows };
+        }
+        // scrollbars only for panels that really do not fit, not for a rounding of the size
+        const drawn = chart.current.querySelector("canvas");
+        const over = !!drawn && (drawn.offsetWidth > host.current.offsetWidth + 4 || drawn.offsetHeight > host.current.offsetHeight + 4);
+        host.current.style.overflow = built.info.grid && over ? "auto" : "";
+        h.view = r.view;
+        h.axes = built.info.axes;
+        h.arrows = built.info.arrows;
+        setInfo(built.info);
         if (import.meta.env.DEV) ((window as any).__vega ??= {})[c.id] = r.view;
         // lineage: hovering the plot highlights the columns it uses; hovering one series
         // (mark or legend entry) narrows the highlight to that series' column
-        const all = [c.spec.x, ...(c.spec.y || []), c.spec.color, c.spec.size].filter(Boolean) as string[];
+        const all = plotColumns(c.spec);
         hostCols.current = all;
         // a box dragged over points or lines, or a bar clicked: a Linked filter on the plot's table
         const f = d.fields;
-        let timer: ReturnType<typeof setTimeout> | undefined;
         const link = (select: Record<string, unknown> | null) => {
           clearTimeout(timer);
           timer = setTimeout(() => cmd("linked_filter", { plot: c.id, select }), 250);
         };
-        if ((spec as any).params?.some((x: any) => x.name === "brush")) {
+        // in a plot of panels, what is selected also belongs to the panel's own values
+        const facets = (from: any) => Object.fromEntries(["fcol", "frow", "fwrap"].filter((k) => f[k]?.col && from?.[k] !== undefined).map((k) => [f[k].col, { values: [from[k]] }]));
+        const columns: Record<string, string | null | undefined> = d.vars ? Object.fromEntries(d.vars.map((v: any, i: number) => [`v${i}`, v.col])) : { x: f.x?.col, y: f.y?.col };
+        if (d.vars || built.spec.params?.concat(built.spec.spec?.params ?? []).some((x: any) => x.name === "brush")) {
+          let panel: any = null;
+          facetOf = (e) => (panel = locate(h, host.current!, e)?.p.datum);
+          host.current.addEventListener("pointerdown", facetOf, true);
           r.view.addSignalListener("brush", (_n: string, v: any) => {
             const sel: Record<string, unknown> = {};
-            if (v?.x && f.x?.col) sel[f.x.col] = { range: v.x };
-            if (v?.y && f.y?.col) sel[f.y.col] = { range: v.y };
-            link(Object.keys(sel).length ? sel : null);
+            for (const [k, range] of Object.entries(v ?? {})) if (columns[k]) sel[columns[k]!] = { range };
+            link(Object.keys(sel).length ? { ...sel, ...facets(panel) } : null);
           });
         }
         if (d.mark === "bar" || d.binned) {
           r.view.addEventListener("click", (_e: any, item: any) => {
             const dt = item?.datum;
             if (!dt || !f.x?.col) return link(null);
-            if (d.binned && dt.x0 !== undefined) return link({ [f.x.col]: { range: [dt.x0, dt.x1] } });
-            if (dt.x !== undefined) link({ [f.x.col]: { values: [dt.x] } });
+            if (d.binned && dt.x0 !== undefined) return link({ [f.x.col]: { range: [dt.x0, dt.x1] }, ...facets(dt) });
+            if (dt.x !== undefined) link({ [f.x.col]: { values: [dt.x] }, ...facets(dt) });
           });
         }
-        if ((spec as any).params?.some((x: any) => x.name === "hl")) {
+        if (d.series?.length > 1) {
           try {
             r.view.addSignalListener("hl", (_n: string, v: any) => {
               const raw = v?.series ?? v?.vlPoint?.or?.[0]?.series;
@@ -368,8 +443,9 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
       .catch((e) => !cancelled && setErr(e.message));
     return () => {
       cancelled = true;
+      if (facetOf) host.current?.removeEventListener("pointerdown", facetOf, true);
     };
-  }, [c?.version, c?.id, JSON.stringify(c?.spec), inputVersion, theme, c?.w, c?.h]);
+  }, [c?.version, c?.id, specKey, inputVersion, theme, c?.w, c?.h]);
 
   useEffect(() => () => view.current?.finalize(), []);
   // a new zoom level redraws the canvas at the resolution it is shown at (zoom.ts)
@@ -383,6 +459,11 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
       v.runAsync();
     }
   }, [zoomLevel]);
+  // a mode the new plot cannot use gives way to selecting
+  const zooms = info.axes.some((a) => a.x || a.y);
+  useEffect(() => {
+    if (!zooms) setMode("select");
+  }, [zooms]);
   if (!c || c.kind !== "plot") return null;
   const tools = (
     <button className="btn icon" title="Plot settings" onClick={() => useStore.setState({ selected: c.id })}>
@@ -395,6 +476,7 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
       cls={`plot${usesSelected ? " lineage" : ""}`}
       chips={input && <Chip cls="flow" onClick={() => useStore.setState({ selected: input.id })}>{c.spec.mark} ← {input.name}</Chip>}
       tools={tools}
+      bar={<PlotBar handle={handle} axes={info.axes} mode={mode} setMode={setMode} selects={!["box", "heatmap", "fit", "qq"].includes(c.spec.mark)} />}
       menu={() => [
         { label: "Plot settings", onClick: () => useStore.setState({ selected: c.id }) },
         { label: "Duplicate", onClick: () => cmd("duplicate_card", { card: c.id }) },
@@ -402,16 +484,27 @@ export const PlotNode = memo(({ data }: { data: { id: string } }) => {
         { label: "Delete", danger: true, onClick: () => deleteCard(c.id) },
       ]}
     >
-      <div
-        className="plot-body nodrag nowheel"
-        onMouseEnter={() => c.input && useStore.setState({ highlight: { card: c.input, cols: hostCols.current } })}
-        onMouseLeave={() => useStore.setState({ highlight: null })}
-      >
-        {/* the drawing area stays while an error shows, so the plot can draw again once the error goes (say an undone column delete) */}
-        {err && <div className="card-error">{err}</div>}
-        <div ref={host} style={{ width: "100%", height: "100%", display: err ? "none" : undefined }} />
+      <div className="plot-col">
+        <div
+          className="plot-body nodrag nowheel"
+          onMouseEnter={() => c.input && useStore.setState({ highlight: { card: c.input, cols: hostCols.current } })}
+          onMouseLeave={() => useStore.setState({ highlight: null })}
+        >
+          {/* the drawing area stays while an error shows, so the plot can draw again once the error goes (say an undone column delete) */}
+          {err && <div className="card-error">{err}</div>}
+          <div
+            ref={host}
+            className={`plot-host nokey ${mode}${info.grid ? " panels" : ""}`}
+            tabIndex={0}
+            role="group"
+            aria-label={`${c.name}: arrow keys pan, + and − zoom, 0 fits`}
+            style={{ display: err ? "none" : undefined }}
+          >
+            <div ref={chart} style={info.grid ? undefined : { width: "100%", height: "100%" }} />
+          </div>
+        </div>
+        {note && <div className="plot-note">{note}</div>}
       </div>
-      {note && <div className="plot-note">{note}</div>}
     </Shell>
   );
 });

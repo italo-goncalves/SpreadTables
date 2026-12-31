@@ -424,6 +424,7 @@ function paletteItems(): PaletteItem[] {
       { group: g, label: "Stack with…", run: () => reshape("concat", t.id) },
       { group: g, label: "Transpose…", run: () => reshape("transpose", t.id) },
       { group: g, label: "Remove duplicates…", run: () => reshape("dedupe", t.id) },
+      { group: g, label: "PCA…", run: () => reshape("pca", t.id) },
       { group: g, label: "Count duplicate rows", run: () => countDuplicates(t.id) },
       { group: g, label: "Summary statistics table", run: () => summaryStats(t.id) },
       { group: g, label: "Add formula column…", run: () => useStore.setState({ dialog: { kind: "formula", card: t.id } }) },
