@@ -2,7 +2,7 @@
 
 Releases are tags on `main`; installers are attached to each GitHub release.
 
-## Unreleased
+## v0.3.2 (2026-12-31)
 
 ### Added
 - **Recovery of unsaved boards** (desktop app): after a crash, a power cut or a forced
