@@ -144,3 +144,43 @@ def test_no_folder_keeps_no_copies():
     k = start(None)
     do(k, "command", name="new_table", params={})
     assert k.recovery.wait() is None and do(k, "recovered_boards") == []
+
+
+def test_a_cut_short_copy_still_in_use_hides_nothing(folder, monkeypatch):
+    k = start(folder)
+    do(k, "command", name="new_table", params={})
+    with open(os.path.join(folder, "0.stb.tmp"), "w"):
+        pass
+
+    def held(path):
+        raise PermissionError("in use")
+    monkeypatch.setattr(recovery.os, "remove", held)
+    k = start(folder)
+    assert len(do(k, "recovered_boards")) == 1 and k.recovery.error is None
+
+
+def test_a_copy_that_fails_is_tried_again(folder, monkeypatch):
+    k = start(folder)
+    write = recovery.persist.write
+
+    def held(*a, **kw):
+        raise PermissionError("in use")
+    monkeypatch.setattr(recovery.persist, "write", held)
+    do(k, "command", name="new_table", params={})
+    assert copies(folder) == [] and k.recovery.wait() is not None
+    monkeypatch.setattr(recovery.persist, "write", write)
+    k._write_copies()
+    assert len(copies(folder)) == 1 and k.recovery.wait() is None
+
+
+def test_the_app_dying_during_a_command_keeps_the_last_changes(folder, monkeypatch):
+    monkeypatch.setattr(recovery, "SOON", 3600.0)
+
+    def send(frame):
+        if decode(frame)[0]["type"] == "response":
+            raise BrokenPipeError("the app is gone")
+    k = Kernel(send, folder)
+    k.inbox.put(encode({"id": 1, "method": "command", "params": {"name": "new_table", "params": {}}}))
+    with pytest.raises(BrokenPipeError):
+        k.run()
+    assert len(copies(folder)) == 1

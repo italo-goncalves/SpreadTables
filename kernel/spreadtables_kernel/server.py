@@ -155,9 +155,12 @@ class Kernel:
 
     # ---- loop ----------------------------------------------------------------------------
     def run(self) -> None:
-        self._loop()
-        # the app went away without closing this process: keep what it left unsaved
-        self.recovery.write(self.boards)
+        try:
+            self._loop()
+        finally:
+            # the app went away without closing this process (a reply then meets a closed
+            # pipe): keep what it left unsaved
+            self.recovery.write(self.boards)
 
     def _write_copies(self) -> None:
         self.recovery.write(self.boards)

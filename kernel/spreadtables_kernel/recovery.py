@@ -35,8 +35,8 @@ class Recovery:
             os.makedirs(folder, exist_ok=True)
             for f in sorted(os.listdir(folder)):
                 p = os.path.join(folder, f)
-                if f.endswith(".stb.tmp"):      # a copy cut short
-                    os.remove(p)
+                if f.endswith(".stb.tmp"):      # a copy cut short, or one the last run still writes
+                    self._remove(p)
                 elif f.endswith(".stb"):
                     self.found.append(p)
         except OSError as e:
@@ -67,6 +67,7 @@ class Recovery:
     def write(self, boards: dict[str, Board]) -> None:
         t0 = time.monotonic()
         self.tidy(boards)
+        failed = set()
         for bid in self.stale:
             path = self.copies.get(bid) or os.path.join(self.folder, f"{uuid.uuid4().hex}.stb")
             try:
@@ -74,9 +75,10 @@ class Recovery:
                 self.copies[bid] = path
             except Exception as e:  # noqa: BLE001 - a copy that fails must not stop the work
                 self._failed(e)
-        self.stale.clear()
+                failed.add(bid)
+        self.stale = failed     # tried again next time: a file may be in use for a moment
         now = time.monotonic()
-        self.next = now + max(EVERY, COST * (now - t0))
+        self.due = self.next = now + max(EVERY, COST * (now - t0))
 
     def close(self) -> None:
         """The person chose to close without saving: this run's copies go, and no more are made."""
