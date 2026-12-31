@@ -245,3 +245,20 @@ def test_pca_of_few_columns_says_how_much_the_bad_cell_method_adjusted():
     note = lambda strength: pca_table(df, list("abcd"), method="cells", strength=strength).attrs["pca"]["note"]
     assert "raise the penalty" in note(1.0)
     assert "0% of the values adjusted" in note(10.0) and "raise" not in note(10.0)
+
+
+def test_the_outlier_colour_is_the_pcas_own_column_and_survives_a_name_clash(board):
+    t = add(board, correlated())
+    out = cmd(board, "pca", card=t, cols=board.cards[t].cols.ids()[1:], method="rows")
+    c, p = board.cards[out["card"]], board.cards[out["plot"]]
+    assert c.cols.name(p.spec["color"]) == "outlier"
+    before = dict(c.cols.pairs)
+    # a source column takes a name the PCA made: the PCA's own column moves aside and keeps its id
+    for name, moved in (("outlier", "outlier_"), ("PC1", "PC1_"), ("a", "outlier")):
+        cmd(board, "rename_column", card=t, col=col(board, t, "a" if name == "outlier" else "outlier" if name == "PC1" else "PC1"), name=name)
+        assert set(dict(c.cols.pairs)) == set(before) and moved in c.cols.names()
+        assert data(board, out["plot"])["fields"]["color"]["kind"] == "bool"
+    assert dict(c.cols.pairs) == before
+    # PCA of a robust PCA: the new flags, not the old ones
+    again = cmd(board, "pca", card=c.id, cols=c.cols.ids()[:5], method="rows")
+    assert data(board, again["plot"])["fields"]["color"]["title"] == "outlier_"

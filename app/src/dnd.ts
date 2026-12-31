@@ -30,7 +30,9 @@ export async function onFileDrag(ev: DropEvent, scale: number) {
   useStore.setState({ dropping: null, ...(d ? { dialog: null } : {}) });
   const paths = ev.paths ?? [];
   const first = into ? paths.find((p) => !isBoard(p)) : undefined;
-  for (const p of paths) await (p === first ? importFile(p, into!) : openPath(p));
+  // the table first: opening a board shows another tab, where `into` is some other card
+  if (first) await importFile(first, into!);
+  for (const p of paths) if (p !== first) await openPath(p);
 }
 
 /** Listen for file drags; returns how to stop. */

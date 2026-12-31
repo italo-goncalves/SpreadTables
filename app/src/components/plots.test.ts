@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { placeLabels, short, type Tip } from "./plotlabels";
+import { buildSpec } from "./plotspec";
 import { slice, zoomed, type Domain } from "./plotzoom";
 
 describe("zoom", () => {
@@ -49,4 +50,13 @@ describe("arrow labels", () => {
     expect(short("concentration_of_arsenic_ppm")).toBe("concentr…senic_ppm");
     expect(short("Au")).toBe("Au");
   });
+});
+
+it("draws bars and areas of very many rows on a log axis", () => {
+  vi.stubGlobal("document", {});
+  vi.stubGlobal("getComputedStyle", () => ({ getPropertyValue: () => "#888" }));
+  const rows = Array.from({ length: 200_000 }, (_, i) => ({ x: i, y: i + 4, series: null }));
+  const fields = { x: { title: "x", kind: "int" }, y: { title: "y", kind: "int", log: true } };
+  const { spec } = buildSpec({ mark: "area", rows, fields, series: [] }, { mark: "area", x: "k1", y: ["k2"] } as any, "dark", { w: 500, h: 300 });
+  expect(spec.encoding.y2).toEqual({ datum: 2 });
 });

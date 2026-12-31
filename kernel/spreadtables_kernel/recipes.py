@@ -274,6 +274,14 @@ def renamed_outputs(r: dict, old: list[dict[str, str]], new: list[dict[str, str]
         was, now = result(old), result(new)
         return {n: now[k] for k, n in was.items() if now.get(k, n) != n}
     renamed = [(n, b[i]) for a, b in zip(old, new) for i, n in a.items() if b.get(i, n) != n]
+    if r["op"] == "pca":
+        def free(name, names):   # the name pca_table gives a new column
+            while name in names:
+                name += "_"
+            return name
+        a, b = set(old[0].values()), set(new[0].values())
+        made = [f"PC{j + 1}" for j in range(len(r["cols"]))] + ["distance", "outlier", "bad cells"]
+        return dict(renamed) | {free(n, a): free(n, b) for n in made if free(n, a) != free(n, b)}
     renamed.sort(key=lambda x: -len(x[0]))
     moves = {}
     for o in outputs:

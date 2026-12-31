@@ -2045,7 +2045,7 @@ class Board:
             raise CommandError(f"Unknown PCA setting {', '.join(sorted(bad))}.")
         out = self._derive("pca", [card], {"cols": cols, **params}, name)
         t = self.cards[out["card"]]
-        color = t.colids.get("outlier") if params.get("method") == "rows" else None
+        color = t.colids.get(t.df.attrs["pca"]["outlier"])
         p = self.cmd_new_plot(t.id, spec={"mark": "pca", "x": None, "y": [], "color": color}, name=f"{t.name} plot")
         self.cards[p["card"]].w, self.cards[p["card"]].h = PCA_PLOT_SIZE
         return {"card": t.id, "plot": p["card"]}

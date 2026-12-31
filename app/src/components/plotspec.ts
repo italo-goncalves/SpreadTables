@@ -350,7 +350,7 @@ function unitSpec(d: any, spec: PlotSpec, t: Tokens): any {
   const logScale = { type: "log" };
   // bars and areas have no zero to stand on where the axis is logarithmic: they start below the smallest value
   const onLog = (key: string) => {
-    const lo = Math.min(...d.rows.map((r: any) => r[key]).filter((v: number) => v > 0)) / 2;
+    const lo = d.rows.reduce((m: number, r: any) => (r[key] > 0 && r[key] < m ? r[key] : m), Infinity) / 2;
     return Number.isFinite(lo) ? { y: { scale: { ...logScale, domainMin: lo }, stack: null }, y2: { datum: lo } } : null;
   };
   if (d.binned) {

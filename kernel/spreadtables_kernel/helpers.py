@@ -599,10 +599,10 @@ def pca_table(df, cols, components=3, method="classical", standardize=True, outl
         out[name] = s.astype("boolean").reindex(df.index) if s.dtype == bool else s.reindex(df.index)
         return name
     pcs = [add(f"PC{j + 1}", scores[:, j]) for j in range(k)]
-    for name, v in extra.items():
-        add(name, v)
+    made = {name: add(name, v) for name, v in extra.items()}
     out.attrs["pca"] = {"pcs": pcs, "columns": list(cols), "loadings": (vec[:, :k] * np.sqrt(val[:k])).tolist(),
-                        "explained": (val[:k] / val.sum()).tolist(), "missing": int((~full).sum()), "note": note}
+                        "explained": (val[:k] / val.sum()).tolist(), "missing": int((~full).sum()), "note": note,
+                        "outlier": made.get("outlier")}
     return out
 
 
