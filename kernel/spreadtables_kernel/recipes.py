@@ -97,6 +97,10 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
         idx = _names(colname, ins[0], r.get("index", []))
         cols = _names(colname, ins[0], r.get("columns", []))
         vals = _names(colname, ins[0], r.get("values", []))
+        twice = next((n for i, n in enumerate(idx + cols + vals) if n in (idx + cols + vals)[:i]), None)
+        if twice:
+            raise RecipeError(f"“{twice}” is chosen in two places of this pivot; use it only once, "
+                              "in rows, columns or values.")
         pre: list[str] = []
         src, keys, _w = _with_bins(r, src, idx + cols, list(r.get("index", [])) + list(r.get("columns", [])), pre,
                                    helpers_used)
@@ -243,6 +247,31 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
         if clean != [str(c) for c in raw]:
             code.append(f"out.columns = {clean!r}")
     return out, code, helpers_used
+
+
+def renamed_outputs(r: dict, old: list[dict[str, str]], new: list[dict[str, str]], outputs) -> dict[str, str]:
+    """{output column: its new name} after source columns were renamed. `old`, `new`: per input,
+    col id -> name; `outputs`: the output names so far."""
+    if r["op"] == "join":
+        def result(names):
+            # a pair of keys with one name is one column; other shared names get a suffix
+            keys = {names[0].get(a) for a, b in r.get("on", []) if names[0].get(a) == names[1].get(b)}
+            both = (set(names[0].values()) & set(names[1].values())) - keys
+            suffixes = r.get("suffixes") or ("_left", "_right")
+            return {(side, i): n + suffixes[side] if n in both else n
+                    for side in (0, 1) for i, n in names[side].items()}
+        was, now = result(old), result(new)
+        return {n: now[k] for k, n in was.items() if now.get(k, n) != n}
+    renamed = [(n, b[i]) for a, b in zip(old, new) for i, n in a.items() if b.get(i, n) != n]
+    renamed.sort(key=lambda x: -len(x[0]))
+    moves = {}
+    for o in outputs:
+        for was, now in renamed:
+            # the column itself, or a name built on it: "x mean", "x from", "x · 2024"
+            if o == was or o.startswith(was + " "):
+                moves[o] = now + o[len(was):]
+                break
+    return moves
 
 
 def input_columns_used(r: dict) -> dict[str, set[str]]:

@@ -2,6 +2,14 @@
 
 Releases are tags on `main`; installers are attached to each GitHub release.
 
+## Unreleased
+
+### Fixed
+- Renaming a source column no longer breaks the plots, filters, sorts and formulas that use
+  the matching column of a derived table.
+- A pivot with one column in two places (rows, columns or values) says so instead of
+  showing a pandas error.
+
 ## v0.3.0 (2026-12-11)
 
 ### Added
