@@ -11,6 +11,8 @@ import { isTauri } from "./kernel/client";
 import { card, redo, undo, useStore } from "./store";
 import { openFind } from "./components/FindBar";
 import { deleteCardNow } from "./actions";
+import { confirmOnClose, unsavedBoards } from "./closing";
+import { listenForFiles } from "./dnd";
 import { applyUiScale, usePrefs } from "./prefs";
 
 function isTyping(e: KeyboardEvent) {
@@ -18,6 +20,18 @@ function isTyping(e: KeyboardEvent) {
   if (!t) return false;
   const tag = t.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || t.isContentEditable || !!t.closest(".gdg-overlay-editor, .gdg-growing-entry");
+}
+
+/** While files are dragged over the window: where they will go. */
+function DropLayer() {
+  const drop = useStore((s) => s.dropping);
+  if (!drop) return null;
+  const into = card(drop.into);
+  return (
+    <div className={`drop-layer${into ? " over-card" : ""}`}>
+      <div>{into ? `Drop to fill “${into.name}”` : "Drop to import a table or open a board"}</div>
+    </div>
+  );
 }
 
 export default function App() {
@@ -152,28 +166,22 @@ export default function App() {
   // drag and drop files onto the window (desktop only: browsers do not expose paths)
   useEffect(() => {
     if (!isTauri) return;
-    let un: (() => void) | undefined;
-    import("@tauri-apps/api/webview").then(async ({ getCurrentWebview }) => {
-      un = await getCurrentWebview().onDragDropEvent((ev) => {
-        if (ev.payload.type === "drop") {
-          const paths = ev.payload.paths;
-          (async () => {
-            for (const p of paths) await openPath(p);
-          })();
-        }
-      });
-    });
-    return () => un?.();
+    const off = listenForFiles();
+    return () => void off.then((f) => f());
   }, []);
 
-  // warn before closing with unsaved changes (browser)
+  // warn before closing with unsaved changes: a browser tab, then the desktop window
   useEffect(() => {
     const h = (e: BeforeUnloadEvent) => {
-      const b = useStore.getState().board;
-      if ((b.modified && b.cards.length) || b.tabs?.some((t) => t.modified)) e.preventDefault();
+      if (unsavedBoards(useStore.getState().board).length) e.preventDefault();
     };
     window.addEventListener("beforeunload", h);
     return () => window.removeEventListener("beforeunload", h);
+  }, []);
+  useEffect(() => {
+    if (!isTauri) return;
+    const off = confirmOnClose(() => unsavedBoards(useStore.getState().board));
+    return () => void off.then((f) => f());
   }, []);
 
   return (
@@ -199,6 +207,7 @@ export default function App() {
         <Palette />
       </ErrorBoundary>
       <Toasts />
+      <DropLayer />
       {!hello && (
         <div className="splash">
           <div>

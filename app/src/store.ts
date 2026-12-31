@@ -5,7 +5,7 @@ import { usePrefs } from "./prefs";
 import type { BoardMeta, CardMeta, Hello, TableMeta } from "./types";
 
 export type DialogState =
-  | { kind: "import"; path: string }
+  | { kind: "import"; path: string; into?: string }
   | { kind: "prompt"; title: string; label: string; value: string; ok: string; onOk: (v: string) => void }
   | { kind: "reshape"; op: string; card: string; edit?: string }
   | { kind: "formula"; card: string; col?: string }
@@ -27,6 +27,7 @@ export type DialogState =
   | { kind: "neardup"; card: string }
   | { kind: "sample"; card?: string; source?: string }
   | { kind: "simulation"; card?: string; driver?: string }
+  | { kind: "pca"; card: string; edit?: string }
   | { kind: "fit"; card: string; col?: string }
   | { kind: "functions"; fn?: string | null }
   | { kind: "solver"; objective?: { card: string; value: string }; solver?: string }
@@ -71,6 +72,8 @@ interface Store {
   highlight: { card: string; cols: string[] } | null; // lineage hover
   /** The card or arrow under the pointer on the board: its arrows are drawn highlighted. */
   hover: { card?: string; edge?: string } | null;
+  /** Files are being dragged over the window; into: the empty table under the pointer. */
+  dropping: { into: string | null } | null;
   dialog: DialogState;
   menu: MenuState | null;
   toasts: Toast[];
@@ -105,6 +108,7 @@ export const useStore = create<Store>((set) => ({
   selectedCol: null,
   highlight: null,
   hover: null,
+  dropping: null,
   dialog: null,
   menu: null,
   toasts: [],

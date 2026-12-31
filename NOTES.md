@@ -525,6 +525,21 @@ Solving a curve-fitting assignment in the app showed five gaps; all are closed.
 - A new card created off screen is now brought into view once it reaches the board (its
   selection used to arrive first, so the board did not pan to it).
 
+## Plots, PCA and dropped files (2026-12-31)
+
+- **Each role of a plot is its own column** in `plots.py` (x, y, colour, size, facets). They
+  used to be picked from the table by name, so one column in two roles gave duplicate
+  labels and pandas refused them.
+- **Zoom** is a Vega parameter per axis (`dom_*`) read by the scale's `domainRaw`, so
+  panning needs no new chart. Shared axes share the parameter.
+- **Panels** have no "fit the container" in Vega-Lite: `PlotNode` estimates the panel size,
+  draws, measures what axes and titles took, and draws again (at most three times).
+- **Robust PCA** takes about 6 s (outlying rows) and 14 s (bad cells) for 200,000 rows of 10
+  columns. With few columns the bad-cell method also adjusts many good values a little; the
+  plot's note says what share.
+- **Dropped files** come from Tauri's drag events, because a browser does not give a
+  file's path. `onFileDrag` in `dnd.ts` can be called by hand to test it in the browser.
+
 ## Known gaps
 
 - No interrupt for long computations other than Simulations (stopped between runs); a

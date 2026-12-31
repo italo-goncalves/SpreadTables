@@ -20,6 +20,8 @@ AGGS = ("sum", "mean", "median", "min", "max", "count", "size", "nunique", "std"
 
 OPS = ("pivot", "melt", "group_by", "join", "concat", "transpose", "dedupe", "view", "summary")
 
+PCA_PARAMS = ("components", "method", "standardize", "outlier_pct", "flag_pct", "strength", "iterations")
+
 
 class RecipeError(ValueError):
     pass
@@ -226,6 +228,15 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
         out = helpers.fit_table(src, cols, fams, by)
         code = [f"out = fit_table({{in0}}, {cols!r}, {fams!r}, by={by!r})"]
         helpers_used.add("fit_table")
+    elif op == "pca":
+        cols = _names(colname, ins[0], r.get("cols", []))
+        params = {k: r[k] for k in PCA_PARAMS if r.get(k) is not None}
+        try:
+            out = helpers.pca_table(inputs[0], cols, **params)
+        except ValueError as e:
+            raise RecipeError(str(e)) from None
+        code = [f"out = pca_table({{in0}}, {cols!r}, " + ", ".join(f"{k}={v!r}" for k, v in params.items()) + ")"]
+        helpers_used.add("pca_table")
     elif op in ("clean", "sample", "simulate"):
         # a Cleaned or Sample table: run by the board (their steps are formulas), see
         # cleaning.py and sampling.py
@@ -263,6 +274,14 @@ def renamed_outputs(r: dict, old: list[dict[str, str]], new: list[dict[str, str]
         was, now = result(old), result(new)
         return {n: now[k] for k, n in was.items() if now.get(k, n) != n}
     renamed = [(n, b[i]) for a, b in zip(old, new) for i, n in a.items() if b.get(i, n) != n]
+    if r["op"] == "pca":
+        def free(name, names):   # the name pca_table gives a new column
+            while name in names:
+                name += "_"
+            return name
+        a, b = set(old[0].values()), set(new[0].values())
+        made = [f"PC{j + 1}" for j in range(len(r["cols"]))] + ["distance", "outlier", "bad cells"]
+        return dict(renamed) | {free(n, a): free(n, b) for n in made if free(n, a) != free(n, b)}
     renamed.sort(key=lambda x: -len(x[0]))
     moves = {}
     for o in outputs:
@@ -282,7 +301,7 @@ def input_columns_used(r: dict) -> dict[str, set[str]]:
     first = used[ins[0]] if ins else set()
     if op in ("sample", "clean"):
         return used   # their formulas name columns by name; nothing to highlight by id
-    for k in ("index", "columns", "values", "id_vars", "value_vars", "keys", "subset"):
+    for k in ("index", "columns", "values", "id_vars", "value_vars", "keys", "subset", "cols"):
         first.update(x for x in r.get(k, []) if isinstance(x, str))
     for a in r.get("aggs", []):
         first.add(a["col"])

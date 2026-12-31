@@ -4,7 +4,32 @@ Releases are tags on `main`; installers are attached to each GitHub release.
 
 ## Unreleased
 
+### Added
+- **Drop files on the window** (desktop app): a data file becomes a new table and a board
+  opens in a tab. The file dialog takes a dropped file too.
+- **Fill an empty table from a file:** drop the file on it, or use its *Choose file…*
+  button. The card keeps its name, place and size; Undo brings the empty table back.
+- **Pairs plot:** every pair of the chosen columns, with each column's histogram.
+- **PCA** from the table's reshape menu: classical, robust to outlying rows (minimum
+  covariance determinant) or robust to single bad cells (principal component pursuit), with
+  their settings. Gives a table with the components, and a pairs plot of them with the
+  share of variance on the axes and the loadings as labelled arrows.
+- **Plot toolbar:** select, pan, zoom to a box, zoom in, zoom out and fit to the data. The
+  wheel zooms at the pointer; arrows, `+`, `-` and `0` work on a focused plot.
+- **Panels by column:** one panel per value of a column, across, down or wrapped.
+
+### Changed
+- Logarithmic axes work for every number axis of every plot type, box plots included.
+- Point, line and box plots fit their axes to the data instead of starting at zero.
+- Box plot whiskers show on the dark theme.
+
 ### Fixed
+- A plot with the same column as x and y failed and stayed broken. It now draws, and the
+  inspector greys out the x column in the list of y.
+- Undo after reloading a table's file left the new rows on screen.
+- Closing the desktop app with unsaved boards closed it without a word. It now lists them
+  and asks first.
+- A card just created stays selected when another card was selected before.
 - Renaming a source column no longer breaks the plots, filters, sorts and formulas that use
   the matching column of a derived table.
 - A pivot with one column in two places (rows, columns or values) says so instead of

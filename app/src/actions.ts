@@ -43,11 +43,17 @@ export function addRecent(path: string) {
 
 export const DATA_EXT = ["csv", "tsv", "tab", "txt", "xlsx", "xlsm", "xls", "ods"];
 
-export async function importFile(path?: string) {
+/** Import a file as a new table, or into the empty table `into`. Ends when its dialog does,
+ *  so several files dropped together are asked about one by one. */
+export async function importFile(path?: string, into?: string) {
   const p = path ?? (await pickPath("open", { title: "Import a table", ext: DATA_EXT, purpose: "import" }));
   if (!p) return;
   addRecent(p);
-  useStore.setState({ dialog: { kind: "import", path: p } });
+  const dialog = { kind: "import" as const, path: p, into };
+  useStore.setState({ dialog });
+  await new Promise<void>((done) => {
+    const off = useStore.subscribe((s) => s.dialog !== dialog && (off(), done()));
+  });
 }
 
 /** Open a board in a tab of its own (or switch to the tab that already shows it). */
@@ -57,9 +63,11 @@ export async function openBoard() {
   await openPath(p);
 }
 
+export const isBoard = (p: string) => p.endsWith(".stb") || p.endsWith(".spreadtables");
+
 /** Open a board file, or import a data file (drag and drop, command line). */
 export async function openPath(p: string) {
-  if (p.endsWith(".stb") || p.endsWith(".spreadtables")) {
+  if (isBoard(p)) {
     const r = await call<{ already_open?: boolean }>("open_board", { path: p });
     if (r) {
       addRecent(p);
@@ -185,7 +193,7 @@ export async function newPlot(cardId: string) {
 }
 
 export function reshape(op: string, cardId: string, edit?: string) {
-  useStore.setState({ dialog: { kind: "reshape", op, card: cardId, edit } });
+  useStore.setState({ dialog: op === "pca" ? { kind: "pca", card: cardId, edit } : { kind: "reshape", op, card: cardId, edit } });
 }
 
 export async function deleteCard(cardId: string) {

@@ -96,14 +96,14 @@ export async function runSmoke(boardPath: string): Promise<SmokeReport> {
       S.setState({ dialog: { kind: "reshape", op, card: iris.id } });
       await check(`reshape ${op} dialog`, 400);
       // pick a few columns so the dialog can run
-      const pick = [...document.querySelectorAll(".colpick button")] as HTMLButtonElement[];
+      const pick = [...document.querySelectorAll(".dialog .colpick button")] as HTMLButtonElement[];
       if (op === "pivot" && pick.length > 8) {
         pick[4].click(); // columns: species (second pick group)
         await wait(50);
-        (([...document.querySelectorAll(".colpick")][1] as HTMLElement).querySelectorAll("button")[4] as HTMLButtonElement).click();
-        (([...document.querySelectorAll(".colpick")][2] as HTMLElement).querySelectorAll("button")[0] as HTMLButtonElement).click();
+        (([...document.querySelectorAll(".dialog .colpick")][1] as HTMLElement).querySelectorAll("button")[4] as HTMLButtonElement).click();
+        (([...document.querySelectorAll(".dialog .colpick")][2] as HTMLElement).querySelectorAll("button")[0] as HTMLButtonElement).click();
       }
-      if (op === "melt" || op === "group_by") ((document.querySelector(".colpick button:nth-child(5)") as HTMLButtonElement) ?? pick[0])?.click();
+      if (op === "melt" || op === "group_by") ((document.querySelector(".dialog .colpick button:nth-child(5)") as HTMLButtonElement) ?? pick[0])?.click();
       await wait(250);
       await clickButton(/Create table|Apply/);
       await check(`reshape ${op} create`, 800);
@@ -188,7 +188,7 @@ export async function runSmoke(boardPath: string): Promise<SmokeReport> {
     // ---- every plot mark on a plot card, then switch its table
     const plot = cards().find((c) => c.kind === "plot") as PlotMeta;
     S.setState({ selected: plot.id });
-    for (const mark of ["point", "line", "bar", "area", "histogram", "box", "heatmap"]) {
+    for (const mark of ["point", "line", "bar", "area", "histogram", "box", "heatmap", "pairs"]) {
       await cmd("edit_plot", { card: plot.id, spec: { mark } });
       await check(`plot mark ${mark}`, 500);
     }

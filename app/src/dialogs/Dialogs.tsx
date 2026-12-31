@@ -15,6 +15,7 @@ import { FunctionHelpDialog } from "../formula/FunctionHelp";
 import { CleanDialog, NearDuplicatesDialog } from "./Clean";
 import { SampleDialog } from "./Sample";
 import { SimulationDialog } from "./Simulation";
+import { PcaDialog } from "./Pca";
 import { FitDialog } from "./Fit";
 import { basename } from "../paths";
 import { CopyCalcDialog, FunctionsDialog, NewTableDialog, SolverDialog, ValidationDialog } from "./Tools";
@@ -138,7 +139,8 @@ function ColSelect({ meta, value, onChange, allowNone, noneLabel = "—" }: { me
 
 // ---- import ------------------------------------------------------------------------------------
 
-export function ImportDialog({ path }: { path: string }) {
+export function ImportDialog({ path, into }: { path: string; into?: string }) {
+  const target = useStore((s) => s.board.cards.find((c) => c.id === into))?.name;
   const [info, setInfo] = useState<any>(null);
   const [sheet, setSheet] = useState<string | null>(null);
   const [delim, setDelim] = useState<string | null>(null);
@@ -168,7 +170,7 @@ export function ImportDialog({ path }: { path: string }) {
     if (info.format === "excel") options.sheet = sheet;
     else Object.assign(options, { delimiter: delim, encoding: info.encoding });
     try {
-      const r = await trackJob("Importing", kernel.call("import_file", { path, options, name: name || null }));
+      const r = await trackJob("Importing", kernel.call("import_file", { path, options, name: name || null, into: into ?? null }));
       close();
       useStore.setState({ selected: r.card });
       if (r.changes?.length) toast("info", `Imported with ${r.changes.length} column name fix${r.changes.length > 1 ? "es" : ""}; see the inspector.`);
@@ -185,7 +187,7 @@ export function ImportDialog({ path }: { path: string }) {
   return (
     <Dialog
       wide
-      title={`Import ${basename(path)}`}
+      title={into ? `Fill “${target}” from ${basename(path)}` : `Import ${basename(path)}`}
       onClose={leave}
       foot={
         <>
@@ -212,7 +214,7 @@ export function ImportDialog({ path }: { path: string }) {
           <div className="grid2">
             <div className="field">
               <label>Card name</label>
-              <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
+              {into ? <input className="input" value={target ?? ""} disabled title="The file fills this empty table, which keeps its name" /> : <input className="input" value={name} onChange={(e) => setName(e.target.value)} />}
             </div>
             {info.format === "excel" ? (
               <div className="field">
@@ -1343,7 +1345,7 @@ export function Dialogs() {
   if (!d) return null;
   switch (d.kind) {
     case "import":
-      return <ImportDialog path={d.path} />;
+      return <ImportDialog key={d.path} path={d.path} into={d.into} />;
     case "reshape":
       return <ReshapeDialog op={d.op} cardId={d.card} edit={d.edit} />;
     case "formula":
@@ -1374,6 +1376,8 @@ export function Dialogs() {
       return <CopyCalcDialog card={d.card} />;
     case "clean":
       return <CleanDialog card={d.card} col={d.col} tab={d.tab} />;
+    case "pca":
+      return <PcaDialog card={d.card} edit={d.edit} />;
     case "fit":
       return <FitDialog card={d.card} col={d.col} />;
     case "simulation":

@@ -454,15 +454,169 @@ def fit_table(df, cols, families, by=None):
     return out[lead + list(dict.fromkeys(params)) + tail]
 
 
+def mcd(x, share, flag):
+    """Centre, covariance and squared distances of the rows of x (n, p) that up to `share`
+    outlying rows cannot steer: the minimum covariance determinant (FastMCD, Rousseeuw and Van
+    Driessen, 1999), then reweighted without the rows beyond the `flag` quantile."""
+    from scipy import stats
+    from scipy.linalg import solve_triangular
+    n, p = x.shape
+    rng = np.random.default_rng(0)
+
+    def fit(rows):
+        # the tiny ridge keeps the first, very small subsets invertible
+        return rows.mean(axis=0), np.cov(rows, rowvar=False).reshape(p, p) + 1e-10 * np.eye(p)
+
+    def dist(rows, centre, cov):
+        z = solve_triangular(np.linalg.cholesky(cov), (rows - centre).T, lower=True)
+        return np.einsum("ij,ij->j", z, z)
+
+    def closer(rows, centre, cov, steps):
+        """Refit to the h closest rows until the determinant stops falling."""
+        h = min(len(rows), max(int(np.ceil((1 - share) * len(rows))), (len(rows) + p + 1) // 2))
+        last = np.inf
+        for _ in range(steps):
+            near = np.argpartition(dist(rows, centre, cov), h - 1)[:h]
+            centre, cov = fit(rows[near])
+            det = np.linalg.slogdet(cov)[1]
+            if det > last - 1e-6:
+                break
+            last = det
+        return last, centre, cov, h
+
+    some = x if n <= 2000 else x[rng.choice(n, 2000, replace=False)]   # many starts, on few rows
+    starts = [closer(some, *fit(some[rng.choice(len(some), p + 1, replace=False)]), 2) for _ in range(200)]
+    starts.sort(key=lambda s: s[0])
+    _, centre, cov, h = min((closer(x, s[1], s[2], 100) for s in starts[:3]), key=lambda s: s[0])
+    if np.linalg.eigvalsh(cov)[0] < 1e-8:
+        raise ValueError("Most rows are identical or exactly proportional in these columns, so outlying rows "
+                         "cannot be told apart. Lower the share of outlying rows, or leave a column out.")
+    def widen(cov, q):
+        # the covariance of a normal sample trimmed to its closest share q is too small
+        return cov if q >= 1 else cov * q / stats.chi2.cdf(stats.chi2.ppf(q, p), p + 2)
+
+    cov = widen(cov, h / n)
+    keep = dist(x, centre, cov) <= stats.chi2.ppf(flag, p)
+    if keep.sum() > p + 1:
+        centre, cov = fit(x[keep])
+        cov = widen(cov, flag)
+    return centre, cov, dist(x, centre, cov)
+
+
+def low_rank_sparse(m, strength, iterations):
+    """Split m (n, p) into a low-rank part and a sparse part of bad cells: principal component
+    pursuit by the inexact augmented Lagrangian method (Candès et al., 2011; Lin et al., 2010).
+    `strength` multiplies the usual penalty 1/sqrt(max(n, p)): lower finds more bad cells.
+    Returns (low rank, sparse, whether it converged)."""
+    lam = strength / np.sqrt(max(m.shape))
+    top, size = np.linalg.norm(m, 2), np.linalg.norm(m)
+    y = m / max(top, np.abs(m).max() / lam)
+    mu, most = 1.25 / top, 1.25e7 / top
+    s = np.zeros_like(m)
+    for _ in range(iterations):
+        # shrink the singular values, from the small (p, p) side: tables are much longer than wide
+        a = m - s + y / mu
+        val, vec = np.linalg.eigh(a.T @ a)
+        sv = np.sqrt(np.maximum(val, 0))
+        low = a @ ((vec * (np.maximum(sv - 1 / mu, 0) / np.maximum(sv, 1e-300))) @ vec.T)
+        rest = m - low + y / mu
+        s = np.sign(rest) * np.maximum(np.abs(rest) - lam / mu, 0)
+        gap = m - low - s
+        if np.linalg.norm(gap) <= 1e-7 * size:
+            return low, s, True
+        y = y + mu * gap
+        mu = min(mu * 1.5, most)
+    return low, s, False
+
+
+def pca_table(df, cols, components=3, method="classical", standardize=True, outlier_pct=25.0, flag_pct=97.5,
+              strength=1.0, iterations=500):
+    """df with its principal components PC1, PC2, … as new columns (empty where a chosen column
+    is). method: "classical"; "rows", which outlying rows cannot steer (adds their distance and
+    whether they are outliers); "cells", which single bad cells cannot steer (adds how many each
+    row has). attrs["pca"] holds the loadings (scaled by each component's standard deviation)
+    and the share of variance explained."""
+    x = df[cols].apply(pd.to_numeric, errors="coerce").astype("float64").replace([np.inf, -np.inf], np.nan)
+    full = x.notna().all(axis=1).to_numpy()
+    x = x.to_numpy()[full]
+    n, p = x.shape
+    if p < 2:
+        raise ValueError("Choose at least two number columns.")
+    if n <= p + 1:
+        raise ValueError(f"PCA of {p} columns needs more than {p + 1} rows without missing values; there are {n}.")
+    flat = [c for c, r in zip(cols, np.ptp(x, axis=0)) if r == 0]
+    if flat:
+        raise ValueError(f"“{flat[0]}” has the same value in every row; leave it out.")
+    centre, note, extra = x.mean(axis=0), None, {}
+    if method == "classical":
+        cov = np.cov(x, rowvar=False)
+    else:
+        mid = np.median(x, axis=0)
+        unit = 1.4826 * np.median(np.abs(x - mid), axis=0)
+        unit = np.where(unit > 0, unit, x.std(axis=0))
+    if method == "rows":
+        z = (x - mid) / unit
+        # columns that add up (percentages) leave directions without spread: work without them
+        _, sv, vt = np.linalg.svd(z - z.mean(axis=0), full_matrices=False)
+        vt = vt[sv > 1e-9 * sv[0]]
+        c, cov, d2 = mcd(z @ vt.T, outlier_pct / 100, flag_pct / 100)
+        from scipy import stats
+        centre, cov = mid + unit * (c @ vt), (vt.T @ cov @ vt) * np.outer(unit, unit)
+        extra = {"distance": np.sqrt(d2), "outlier": d2 > stats.chi2.ppf(flag_pct / 100, len(vt))}
+        note = f"{int(extra['outlier'].sum()):,} outlying rows"
+    elif method == "cells":
+        scale = unit if standardize else np.ones(p)
+        low, bad, done = low_rank_sparse((x - mid) / scale, strength, int(iterations))
+        x = mid + low * scale
+        centre, cov = x.mean(axis=0), np.cov(x, rowvar=False)
+        # the sparse part also takes up small noise: a bad cell is off by 3 robust deviations
+        off = np.abs(bad * scale) > 3 * unit
+        extra = {"bad cells": off.sum(axis=1)}
+        moved = float((np.abs(bad) > 1e-6).mean())
+        note = f"{int(off.sum()):,} bad cells · {moved:.0%} of the values adjusted"
+        if moved > 0.5:
+            note += " (raise the penalty to adjust fewer)"
+        if not done:
+            note += " · not converged, allow more iterations"
+    elif method != "classical":
+        raise ValueError(f"Unknown PCA method {method}.")
+    sd = np.sqrt(np.diag(cov)) if standardize else np.ones(p)
+    if method == "cells" and standardize:
+        sd = unit   # already in robust units
+    if (sd <= 0).any():
+        raise ValueError(f"“{cols[int(np.argmin(sd))]}” has no spread left once outliers are set aside; leave it out.")
+    val, vec = np.linalg.eigh(cov / np.outer(sd, sd))
+    val, vec = np.maximum(val[::-1], 0), vec[:, ::-1]
+    vec = vec * np.where(vec[np.abs(vec).argmax(axis=0), np.arange(p)] < 0, -1, 1)   # the largest loading is positive
+    k = max(2, min(int(components), p))
+    out = df.copy()
+    scores = ((x - centre) / sd) @ vec[:, :k]
+
+    def add(name, v):
+        while name in out.columns:
+            name += "_"
+        s = pd.Series(v, index=df.index[full])
+        out[name] = s.astype("boolean").reindex(df.index) if s.dtype == bool else s.reindex(df.index)
+        return name
+    pcs = [add(f"PC{j + 1}", scores[:, j]) for j in range(k)]
+    made = {name: add(name, v) for name, v in extra.items()}
+    out.attrs["pca"] = {"pcs": pcs, "columns": list(cols), "loadings": (vec[:, :k] * np.sqrt(val[:k])).tolist(),
+                        "explained": (val[:k] / val.sum()).tolist(), "missing": int((~full).sum()), "note": note,
+                        "outlier": made.get("outlier")}
+    return out
+
+
 HELPERS = {"flat_columns": flat_columns, "summary": summary, "to_bool": to_bool, "single_value": single_value,
            "is_true": is_true, "tidy": tidy, "scan": scan, "cell": cell, "unaccent": unaccent, "re_sub": re_sub, "number": number,
            "lump": lump, "lump_min": lump_min, "near_duplicates": near_duplicates, "breaks_rules": breaks_rules,
            "nice_width": nice_width, "bin_start": bin_start, "frozen": frozen, "_like": _like, "dist_pdf": dist_pdf,
            "dist_cdf": dist_cdf, "dist_quantile": dist_quantile, "draw": draw, "draw_choice": draw_choice,
-           "resample_rows": resample_rows, "iman_conover": iman_conover, "fit_one": fit_one, "fit_table": fit_table}
+           "resample_rows": resample_rows, "iman_conover": iman_conover, "fit_one": fit_one, "fit_table": fit_table,
+           "mcd": mcd, "low_rank_sparse": low_rank_sparse, "pca_table": pca_table}
 
 # helpers that call other helpers: the exported script copies those too
 NEEDS = {"scan": {"tidy"}, "dist_pdf": {"frozen", "_like"}, "dist_cdf": {"frozen", "_like"},
-         "dist_quantile": {"frozen", "_like"}, "draw": {"frozen"}, "fit_table": {"fit_one", "frozen"}}
+         "dist_quantile": {"frozen", "_like"}, "draw": {"frozen"}, "fit_table": {"fit_one", "frozen"},
+         "pca_table": {"mcd", "low_rank_sparse"}}
 
 _ = np  # keep numpy imported for helpers that may need it
