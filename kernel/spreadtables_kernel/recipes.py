@@ -99,14 +99,18 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
         idx = _names(colname, ins[0], r.get("index", []))
         cols = _names(colname, ins[0], r.get("columns", []))
         vals = _names(colname, ins[0], r.get("values", []))
-        twice = next((n for i, n in enumerate(idx + cols + vals) if n in (idx + cols + vals)[:i]), None)
+        twice = next((n for n in idx if n in cols), None)
         if twice:
-            raise RecipeError(f"“{twice}” is chosen in two places of this pivot; use it only once, "
-                              "in rows, columns or values.")
+            raise RecipeError(f"“{twice}” is in both the rows and the columns of this pivot; "
+                              "use it in only one of them.")
         pre: list[str] = []
         src, keys, _w = _with_bins(r, src, idx + cols, list(r.get("index", [])) + list(r.get("columns", [])), pre,
                                    helpers_used)
         idx, cols = keys[:len(idx)], keys[len(idx):]
+        for v in vals:
+            if v not in src.columns:   # a binned key, which its bins replaced
+                src = src.assign(**{v: inputs[0][v]})
+                pre.append(f"src = src.assign(**{{{v!r}: {{in0}}[{v!r}]}})")
         agg = r.get("agg", "sum")
         if agg not in AGGS:
             raise RecipeError(f"Unknown aggregation {agg}.")
@@ -115,12 +119,18 @@ def run(r: dict, inputs: list[pd.DataFrame], colname: ColName) -> tuple[pd.DataF
         if not vals:
             raise RecipeError("Choose at least one value column.")
         values_arg = vals[0] if len(vals) == 1 else vals
-        out = src.pivot_table(index=idx or None, columns=cols, values=values_arg, aggfunc=agg, observed=True)
+        # a key that is also a value goes in as data: pandas fails on a name used twice
+        var = "src" if pre else "{in0}"
+        by = {k: src[k] if k in vals else k for k in idx + cols}
+        text = {k: f"{var}[{k!r}]" if k in vals else repr(k) for k in by}
+        out = src.pivot_table(index=[by[k] for k in idx] or None, columns=[by[k] for k in cols], values=values_arg,
+                              aggfunc=agg, observed=True)
         if idx:
             out = out.reset_index()
         out = helpers.flat_columns(out)
         helpers_used.add("flat_columns")
-        code = pre + [f"out = {'src' if pre else '{in0}'}.pivot_table(index={idx!r}, columns={cols!r}, "
+        code = pre + [f"out = {var}.pivot_table(index=[{', '.join(text[k] for k in idx)}], "
+                      f"columns=[{', '.join(text[k] for k in cols)}], "
                       f"values={values_arg!r}, aggfunc={agg!r}, observed=True)" + (".reset_index()" if idx else ""),
                       "out = flat_columns(out)"]
         if r.get("fill") is not None:

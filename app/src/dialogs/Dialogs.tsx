@@ -420,10 +420,10 @@ export function ReshapeDialog({ op, cardId, edit }: { op: string; cardId: string
     }
   };
 
-  const twice = [...index, ...columns, ...values].find((x, i, all) => all.indexOf(x) < i);
+  const twice = index.find((x) => columns.includes(x));
   // what is still missing before the operation can run (the button stays disabled)
   const missing =
-    op === "pivot" ? (twice ? `“${meta.columns.find((c) => c.id === twice)?.name}” is chosen in two places; use it only once, in rows, columns or values.` : !columns.length ? "Choose the columns whose values become new columns." : !values.length ? "Choose at least one value column." : null)
+    op === "pivot" ? (twice ? `“${meta.columns.find((c) => c.id === twice)?.name}” is in both the rows and the columns; use it in only one of them.` : !columns.length ? "Choose the columns whose values become new columns." : !values.length ? "Choose at least one value column." : null)
     : op === "group_by" ? (!keys.length ? "Choose at least one column to group by." : null)
     : op === "join" ? (!right ? "Choose the right table." : !on.length ? "Add at least one pair of key columns." : null)
     : op === "concat" ? (stack.length < 2 ? "Choose at least two tables." : null)
