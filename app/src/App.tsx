@@ -11,6 +11,7 @@ import { isTauri } from "./kernel/client";
 import { card, redo, undo, useStore } from "./store";
 import { openFind } from "./components/FindBar";
 import { deleteCardNow } from "./actions";
+import { confirmOnClose, unsavedBoards } from "./closing";
 import { listenForFiles } from "./dnd";
 import { applyUiScale, usePrefs } from "./prefs";
 
@@ -169,14 +170,18 @@ export default function App() {
     return () => void off.then((f) => f());
   }, []);
 
-  // warn before closing with unsaved changes (browser)
+  // warn before closing with unsaved changes: a browser tab, then the desktop window
   useEffect(() => {
     const h = (e: BeforeUnloadEvent) => {
-      const b = useStore.getState().board;
-      if ((b.modified && b.cards.length) || b.tabs?.some((t) => t.modified)) e.preventDefault();
+      if (unsavedBoards(useStore.getState().board).length) e.preventDefault();
     };
     window.addEventListener("beforeunload", h);
     return () => window.removeEventListener("beforeunload", h);
+  }, []);
+  useEffect(() => {
+    if (!isTauri) return;
+    const off = confirmOnClose(() => unsavedBoards(useStore.getState().board));
+    return () => void off.then((f) => f());
   }, []);
 
   return (

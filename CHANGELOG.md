@@ -27,6 +27,8 @@ Releases are tags on `main`; installers are attached to each GitHub release.
 - A plot with the same column as x and y failed and stayed broken. It now draws, and the
   inspector greys out the x column in the list of y.
 - Undo after reloading a table's file left the new rows on screen.
+- Closing the desktop app with unsaved boards closed it without a word. It now lists them
+  and asks first.
 - A card just created stays selected when another card was selected before.
 
 ## v0.3.0 (2026-12-11)
