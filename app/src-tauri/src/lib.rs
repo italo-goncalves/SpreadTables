@@ -163,8 +163,10 @@ fn resolve_env(app: &AppHandle) -> Result<KernelEnv, String> {
 fn spawn_kernel(app: &AppHandle, shared: &Shared) -> Result<(), String> {
     let env = resolve_env(app)?;
     let home = app.path().home_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let mut child = quiet(&env.python)
         .args(["-m", "spreadtables_kernel"])
+        .env("SPREADTABLES_RECOVERY", data.join("recovery")) // copies of unsaved boards
         .env("PYTHONPATH", &env.kernel_dir)
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTHONIOENCODING", "utf-8")
