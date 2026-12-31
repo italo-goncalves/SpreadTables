@@ -60,8 +60,9 @@ def test_log_axes_leave_off_values_that_are_not_positive():
     cmd(b, "edit_plot", card=p, spec={"ylog": True})
     d = plots.plot_data(b, p)
     assert [r["x"] for r in d["rows"]] == [1.0, 10.0] and d["fields"]["log_dropped"] == 2
-    cmd(b, "edit_plot", card=p, spec={"mark": "bar"})       # bars ignore log axes
-    assert "log_dropped" not in plots.plot_data(b, p)["fields"]
+    cmd(b, "edit_plot", card=p, spec={"mark": "bar"})       # x is a category for bars: only y is logarithmic
+    f = plots.plot_data(b, p)["fields"]
+    assert "log" not in f["x"] and f["y"]["log"]
 
 
 # ---- parameters and fit error in one calc table ----------------------------------------------

@@ -135,6 +135,17 @@ function zoomAround(rf: ReturnType<typeof useReactFlow>, z: number, px: number, 
   rf.setViewport({ x: px - ((px - vp.x) * z) / vp.zoom, y: py - ((py - vp.y) * z) / vp.zoom, zoom: z });
 }
 
+// one function for good: React Flow calls a new one with the old pick, which undid a selection
+// made elsewhere (a plot just created)
+const onPicked = ({ nodes: picked }: { nodes: { id: string }[] }) => {
+  const ids = picked.map((x) => x.id);
+  const s = useStore.getState();
+  const group = ids.length > 1 ? ids : [];
+  if (group.join() !== s.group.join()) useStore.setState({ group });
+  // Shift+click on the card the inspector shows takes it out: show the last one still picked
+  if (ids.length && s.selected && !ids.includes(s.selected)) useStore.setState({ selected: ids[ids.length - 1] });
+};
+
 export function Board() {
   const cards = useStore((s) => s.board.cards);
   const edgesMeta = useStore((s) => s.board.edges);
@@ -301,10 +312,11 @@ export function Board() {
     if (off) rf.setCenter(c.x + c.w / 2, c.y + c.h / 2, { zoom: Math.max(vp.zoom, 0.67), duration: 300 });
   }, [selected, cards]);
 
-  // a card picked some other way (the inspector, a new card, a lineage chip) ends a Shift+click group
+  // a card picked some other way (the inspector, a new card, a lineage chip) is the one picked
+  // on the board too, and ends a Shift+click group
   useEffect(() => {
     const { group } = useStore.getState();
-    if (group.length && selected && !group.includes(selected)) setNodes((ns) => ns.map((n) => (n.selected === (n.id === selected) ? n : { ...n, selected: n.id === selected })));
+    if (selected && !group.includes(selected)) setNodes((ns) => ns.map((n) => (n.selected === (n.id === selected) ? n : { ...n, selected: n.id === selected })));
   }, [selected]);
 
   return (
@@ -330,14 +342,7 @@ export function Board() {
         onNodeDragStop={(_, n, moved) => {
           for (const m of moved.length ? moved : [n]) cmd("move_card", { card: m.id, x: Math.round(m.position.x), y: Math.round(m.position.y) });
         }}
-        onSelectionChange={({ nodes: picked }) => {
-          const ids = picked.map((x) => x.id);
-          const s = useStore.getState();
-          const group = ids.length > 1 ? ids : [];
-          if (group.join() !== s.group.join()) useStore.setState({ group });
-          // Shift+click on the card the inspector shows takes it out: show the last one still picked
-          if (ids.length && s.selected && !ids.includes(s.selected)) useStore.setState({ selected: ids[ids.length - 1] });
-        }}
+        onSelectionChange={onPicked}
         onPaneClick={() => useStore.setState({ selected: null, selectedCol: null })}
         // hovering a card or an arrow highlights the arrows involved (LineageEdge)
         onNodeMouseEnter={(_, n) => useStore.setState({ hover: { card: n.id } })}
@@ -401,7 +406,7 @@ export function Board() {
           <div>
             <img src="/icon.svg" alt="" />
             <h2>An empty board</h2>
-            <div>Import a CSV or Excel file, or start a blank table. Every pivot, join or plot becomes a new card linked to its source.</div>
+            <div>{isTauri ? "Drop a CSV or Excel file here, or start a blank table." : "Import a CSV or Excel file, or start a blank table."} Every pivot, join or plot becomes a new card linked to its source.</div>
             <div className="row">
               <button className="btn primary" onClick={() => importFile()}>
                 <I.import /> Import file

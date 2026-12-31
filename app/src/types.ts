@@ -79,6 +79,7 @@ export interface TableMeta extends CardBase {
   kind: "table";
   origin: { type: "source" | "derived"; file?: string | null; recipe?: Recipe; options?: Record<string, unknown> };
   derived: boolean;
+  blank: boolean; // made by hand and still empty: a file dropped on it fills it
   frozen: boolean;
   nrows: number;
   nview: number;
@@ -152,8 +153,14 @@ export interface PlotSpec {
   agg: string;
   bins: number;
   points?: string[]; // line plots: y columns drawn as points only
-  xlog?: boolean; // point, line and area plots: logarithmic axes
+  xlog?: boolean; // logarithmic axes, where the axis is a number
   ylog?: boolean;
+  facet_col?: string | null; // one panel per value: side by side, one below the other…
+  facet_row?: string | null;
+  facet_wrap?: string | null; // …or in rows that wrap (alone)
+  vars?: string[]; // pairs plot: its columns (none: the first four number columns)
+  logs?: string[]; // pairs plot: columns on a logarithmic axis
+  arrows?: boolean; // PCA plot: the loadings (shown unless false)
 }
 
 export interface PlotMeta extends CardBase {

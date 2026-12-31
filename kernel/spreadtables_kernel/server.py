@@ -332,7 +332,8 @@ class Kernel:
         return fileio.inspect(path)
 
     def m_import_file(self, path: str, options: dict | None = None, name: str | None = None,
-                      x: float | None = None, y: float | None = None):
+                      x: float | None = None, y: float | None = None, into: str | None = None):
+        """Read a file into a new table, or into the empty table `into`."""
         df, changes, code = fileio.read(path, options)
         # a file is read in one piece: a stop asked for meanwhile takes effect here, before anything is added
         if self.board.stop_flag:
@@ -343,9 +344,12 @@ class Kernel:
         b = self.board
         b.begin("import_file")
         try:
-            c = b.add_table(df, stem, origin={"type": "source", "file": fileio.norm(os.path.abspath(os.path.expanduser(path))),
-                                              "options": options or {}, "read_code": code},
-                            changes=changes, x=x, y=y)
+            origin = {"type": "source", "file": fileio.norm(os.path.abspath(os.path.expanduser(path))),
+                      "options": options or {}, "read_code": code}
+            if into:
+                c = b.fill_table(into, df, origin=origin, changes=changes)
+            else:
+                c = b.add_table(df, stem, origin=origin, changes=changes, x=x, y=y)
         except Exception:
             b.rollback()
             raise

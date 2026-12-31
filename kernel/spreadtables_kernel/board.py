@@ -35,6 +35,7 @@ class Stopped(CommandError):
 
 DEFAULT_TABLE_SIZE = (560, 380)
 DEFAULT_PLOT_SIZE = (520, 380)
+PCA_PLOT_SIZE = (680, 600)
 DEFAULT_CALC_SIZE = (360, 240)
 DEFAULT_TEXT_SIZE = (420, 300)
 MAX_TEXT_CHARS = 200_000
@@ -1030,7 +1031,10 @@ class Board:
             if isinstance(c, TableCard):
                 cur = {e["n"] for e in st.get("_edits") or st["edits"]}
                 c._undo_tail = [e for e in c.edits if e["n"] not in cur]
+            base = getattr(c, "base", None)
             c.load(st)
+            if isinstance(c, TableCard) and not c.derived and c.base is not base:
+                c.edited, c.edited_log = None, []   # computed from the other data
             self.mark_dirty(cid)
         # keep card order stable by id number
         self.cards = dict(sorted(self.cards.items(), key=lambda kv: int(kv[0][1:])))
@@ -1108,6 +1112,29 @@ class Board:
         self.touch(cid)
         self.cards[cid] = c
         self.mark_dirty(cid)
+        return c
+
+    def is_blank(self, c: Card) -> bool:
+        """A table made with New table that still holds nothing: a file dropped on it fills it."""
+        return (isinstance(c, TableCard) and bool(c.origin.get("blank")) and not c.calc and not c.formulas
+                and c.df is not None and bool(c.df.isna().all(axis=None)))
+
+    def fill_table(self, card: str, df: pd.DataFrame, *, origin: dict, changes: list[str] | None = None) -> TableCard:
+        """Put a file's rows and columns into a table that is still empty; the card stays."""
+        c = self.table(card)
+        if not self.is_blank(c):
+            raise CommandError(f"“{c.name}” is no longer empty; import the file as a new table.")
+        self.touch(card)
+        df = df.copy()
+        df.index = pd.RangeIndex(len(df), name=E.ROW)
+        # a column of the same name keeps its id, so what already refers to it still works
+        by_name = {n: i for i, n in c.cols.pairs}
+        c.base, c.base_cols = df, Columns([(by_name.get(n) or c.new_col_id(), n) for n in df.columns])
+        c.next_row = len(df)
+        c.origin, c.import_changes = origin, changes or []
+        c.edits, c.edited, c.edited_log = [], None, []
+        c.view, c.rules = {"sort": [], "filters": {}, "formats": [], "widths": {}}, {}
+        self.mark_dirty(card)
         return c
 
     def cmd_new_table(self, name: str = "", rows: int = 10, cols: int = 3, columns: list[dict] | None = None,
@@ -1817,7 +1844,7 @@ class Board:
         src = self.cards[inputs[0]]
         default = {"pivot": "pivot", "melt": "long", "group_by": "grouped", "join": "joined",
                    "concat": "stacked", "transpose": "transposed", "dedupe": "unique", "view": "view",
-                   "summary": "summary", "clean": "cleaned", "fit": "fits"}[op]
+                   "summary": "summary", "clean": "cleaned", "fit": "fits", "pca": "PCA"}[op]
         nm = name or f"{src.name} {default}"
         if op == "join":
             nm = name or f"{src.name} + {self.cards[inputs[1]].name}"
@@ -1990,6 +2017,23 @@ class Board:
                                       name=N.unique(f"{c.name} {label}", self.board_names()))
                 made.append(p["card"])
         return {"card": out["card"], "cards": made}
+
+    def cmd_pca(self, card: str, cols: list[str], name: str | None = None, **params) -> dict:
+        """Principal components of the chosen number columns: a table with the components as new
+        columns, and a pairs plot of them with the loadings as arrows. `params`: see pca_table."""
+        c = self.table(card)
+        for x in cols:
+            if x not in c.cols.ids() or c.kind_of(x) not in ("int", "float"):
+                raise CommandError("PCA uses number columns only.")
+        bad = set(params) - set(R.PCA_PARAMS)
+        if bad:
+            raise CommandError(f"Unknown PCA setting {', '.join(sorted(bad))}.")
+        out = self._derive("pca", [card], {"cols": cols, **params}, name)
+        t = self.cards[out["card"]]
+        color = t.colids.get("outlier") if params.get("method") == "rows" else None
+        p = self.cmd_new_plot(t.id, spec={"mark": "pca", "x": None, "y": [], "color": color}, name=f"{t.name} plot")
+        self.cards[p["card"]].w, self.cards[p["card"]].h = PCA_PLOT_SIZE
+        return {"card": t.id, "plot": p["card"]}
 
     def cmd_use_fit(self, card: str, row: int, sample: str | None = None, n: int = 1000) -> dict:
         """Copy one fitted distribution into a Sample table as a new column of draws (into a
@@ -3089,7 +3133,10 @@ class Board:
         spec["y"] = [m for m in (remap(c) for c in spec.get("y", [])) if m]
         spec["color"] = remap(spec.get("color"))
         spec["size"] = remap(spec.get("size"))
-        spec["points"] = [m for m in (remap(c) for c in spec.get("points", [])) if m]
+        for k in ("points", "vars", "logs"):
+            spec[k] = [m for m in (remap(c) for c in spec.get(k) or []) if m]
+        for k in ("facet_col", "facet_row", "facet_wrap"):
+            spec[k] = remap(spec.get(k))
         if spec["x"] is None:
             num = [i for i, _ in new.cols.pairs if new.kind_of(i) in ("int", "float")]
             spec["x"] = num[0] if num else new.cols.ids()[0]
@@ -3145,7 +3192,7 @@ class Board:
                                    **(reports[i] if i < len(reports) else {})}
                                   for i, st in enumerate(c.clean_steps())]
                 d.update(origin={k: v for k, v in c.origin.items() if k != "detached_from"},
-                         derived=c.derived, frozen=c.frozen,
+                         derived=c.derived, frozen=c.frozen, blank=self.is_blank(c),
                          nrows=0 if c.df is None else len(c.df),
                          nview=0 if c.df is None else self.view_count(c),
                          columns=cols, view=copy.deepcopy(c.view),   # copied: the ASTs are stripped below

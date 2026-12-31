@@ -166,10 +166,27 @@ input, textarea, select, button { font: inherit; color: inherit; }
 .calc-add { display: flex; gap: 6px; padding: 8px 10px; }
 
 /* plot */
-.plot-body { width: 100%; height: 100%; padding: 6px 8px 4px; }
+.plot-col { display: flex; flex-direction: column; height: 100%; }
+.plot-body { width: 100%; flex: 1; min-height: 0; padding: 6px 8px 4px; }
+.plot-host { position: relative; width: 100%; height: 100%; }
+.plot-host:focus-visible { outline: 2px solid var(--st-orange); outline-offset: 2px; border-radius: 4px; }
+.plot-host.pan canvas { cursor: grab !important; }
+.plot-host.pan:active canvas { cursor: grabbing !important; }
+.plot-host.box canvas { cursor: crosshair !important; }
+.plot-host.panels { overflow: hidden; } /* PlotNode turns scrolling on when many panels do not fit */
+.plot-host.panels .vega-embed { width: auto; height: auto; display: block; }
+.plot-host.panels canvas { display: block; }
+.plot-box { position: absolute; pointer-events: none; border: 1px dashed var(--st-orange); background: var(--st-orange-chip); }
+/* files dragged onto the window */
+.drop-layer { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; pointer-events: none; background: color-mix(in srgb, var(--st-bg) 60%, transparent); border: 3px dashed var(--st-green); }
+.drop-layer.over-card { background: none; place-items: end center; padding-bottom: 48px; }
+.drop-layer > div { padding: 14px 22px; border-radius: 8px; background: var(--st-raised); box-shadow: var(--st-shadow-pop); font-size: 15px; font-weight: 600; max-width: 80vw; }
+.card.drop-target { border-color: var(--st-green); box-shadow: 0 0 0 3px var(--st-green), var(--st-shadow); }
+.blank-hint { position: absolute; left: 10px; right: 10px; bottom: 14px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 10px; padding: 8px 12px; border: 1px dashed var(--st-line-strong); border-radius: 6px; background: var(--st-surface-2); color: var(--st-muted); font-size: 12px; z-index: 3; }
+.drop-strip { margin: 0 14px 10px; padding: 10px; text-align: center; border: 1px dashed var(--st-line-strong); border-radius: 6px; color: var(--st-muted); font-size: 12.5px; }
 .plot-body .vega-embed { width: 100%; height: 100%; }
 .plot-body .vega-embed summary { display: none; }
-.plot-note { position: absolute; left: 10px; bottom: 6px; font-size: 11px; color: var(--st-muted); }
+.plot-note { flex: none; padding: 0 10px 5px; font-size: 11px; color: var(--st-muted); }
 .plot-empty { display: grid; place-items: center; height: 100%; color: var(--st-muted); }
 
 /* ---- inspector ---- */
@@ -261,6 +278,8 @@ textarea.input { height: auto; padding: 6px 8px; resize: vertical; }
 .obj-pick > select { flex: 1 1 9em; min-width: 0; }
 .colpick { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; background: var(--st-surface-2); border: 1px solid var(--st-line); border-radius: 6px; min-height: 34px; max-height: 140px; overflow: auto; }
 .colpick button { min-height: 24px; padding: 0 8px; border-radius: 11px; border: 1px solid var(--st-line-strong); background: transparent; cursor: pointer; font-size: 12px; }
+.colpick button:disabled { opacity: 0.4; cursor: default; }
+.facet-pick { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; align-items: center; }
 .colpick button.on { background: var(--st-green-chip); color: var(--st-green); border-color: var(--st-green); }
 .preview-table { border-collapse: collapse; font-size: 12px; width: 100%; }
 .preview-table th, .preview-table td { border-bottom: 1px solid var(--st-line); padding: 3px 8px; text-align: left; white-space: nowrap; max-width: 160px; overflow: hidden; text-overflow: ellipsis; }
